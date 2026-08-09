@@ -129,12 +129,15 @@ def json_default(value: Any) -> Any:
         "is not JSON serializable"
     )
 
-def save_json_gz_exclusively(
+def save_json_gz_atomic(
     payload: dict[str, Any],
     save_path: Path,
 ) -> None:
     """
-    Save gzip-compressed JSON atomically without overwriting.
+    Atomically write a gzip-compressed JSON checkpoint.
+
+    Existing files are replaced only after the new file has been written
+    successfully.
     """
     if not save_path.name.endswith(".json.gz"):
         raise ValueError("save_path must end with .json.gz")
@@ -146,7 +149,7 @@ def save_json_gz_exclusively(
     try:
         with gzip.open(
             temporary_path,
-            "xt",
+            "wt",
             encoding="utf-8",
             compresslevel=6,
         ) as file:
@@ -159,16 +162,12 @@ def save_json_gz_exclusively(
                 separators=(",", ":"),
             )
 
-        if save_path.exists():
-            raise FileExistsError(
-                f"Result already exists: {save_path}"
-            )
-
         temporary_path.replace(save_path)
 
     except Exception:
         temporary_path.unlink(missing_ok=True)
         raise
+
 
 def get_solver_threads() -> int:
     for var in ("SLURM_CPUS_PER_TASK", "GUROBI_THREADS"):
@@ -403,8 +402,18 @@ def main() -> None:
         },
     }
 
+    save_path = results_path / f"job_{job_id}.json.gz"
+
+    job_payload: dict[str, Any] = {
+        "schema_version": 1,
+        "job_id": job_id,
+        "experiment_metadata": experiment_metadata,
+        "n_runs": 0,
+        "runs": [],
+    }
+
     for run_index in range(N_RUNS):
-        payload = run_one(
+        run_payload = run_one(
             job_id=job_id,
             run_index=run_index,
             instance_paths=instance_paths,
@@ -412,16 +421,9 @@ def main() -> None:
             solver_threads=solver_threads
         )
 
-        payload["experiment_metadata"] = experiment_metadata
+        safe_run_payload = encode_nonfinite(run_payload)
 
-        save_path = (
-            results_path
-            / f"job_{job_id}_run_{run_index}.json.gz"
-        )
-
-        safe_payload = encode_nonfinite(payload)
-
-        nonfinite_values = find_nonfinite(safe_payload)
+        nonfinite_values = find_nonfinite(safe_run_payload)
 
         if nonfinite_values:
             print("Found non-finite values:")
@@ -432,12 +434,19 @@ def main() -> None:
                 f"Payload contains {len(nonfinite_values)} non-finite value(s)"
             )
 
-        save_json_gz_exclusively(
-            payload=safe_payload,
+        job_payload["runs"].append(safe_run_payload)
+        job_payload["n_runs"] = len(job_payload["runs"])
+
+        save_json_gz_atomic(
+            payload=job_payload,
             save_path=save_path,
         )
 
-        print(f"Saved {save_path}")
+        print(
+            f"Saved run {run_index} "
+            f"({job_payload['n_runs']}/{N_RUNS}) "
+            f"to {save_path}"
+        )
 
 
 if __name__ == "__main__":
