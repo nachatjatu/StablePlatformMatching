@@ -1,7 +1,7 @@
 #!/bin/bash
 #SBATCH --job-name=exp_5
-#SBATCH --array=0-391%40
-#SBATCH --time=03:00:00
+#SBATCH --array=0-195%40
+#SBATCH --time=02:00:00
 #SBATCH --mem=16G
 #SBATCH --cpus-per-task=4
 #SBATCH --output=logs/exp_5/out/%x_%A_%a.out
@@ -32,6 +32,7 @@ export NUMEXPR_NUM_THREADS=$SLURM_CPUS_PER_TASK
 
 # Optional but useful for your own code
 export GUROBI_THREADS=$SLURM_CPUS_PER_TASK
+export PYTHONUNBUFFERED=1
 
 # Run experiment for this array index
 python3 experiments/exp_5/exp_5.py $SLURM_ARRAY_TASK_ID
