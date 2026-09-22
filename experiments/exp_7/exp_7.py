@@ -7,10 +7,12 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import copy
 
 from stable_platform_matchings import Optimizer
 from stable_platform_matchings.optimization.options import OptimizerParams, SolverOptions
+from stable_platform_matchings.domain.hist_sets import (
+    status_quo_quantities_for_method,
+)
 from stable_platform_matchings.domain.instance import Instance
 from stable_platform_matchings.graphs.road_graphs import RoadGraph
 import stable_platform_matchings.experiments.utils as utils
@@ -18,11 +20,11 @@ import stable_platform_matchings.experiments.utils as utils
 
 BASE_SEED = 20260918
 VRP_TIME_LIMIT_SECONDS = 900
-EPSILON_ELL = 0.5
 
-EPSILON_HS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
-EPSILON_HALVES = [EPSILON_HS[:5], EPSILON_HS[5:]]
-TOP_N = [1, 2, 3, 4, 5, 6, 7]
+EPSILON_ELL = 0.5
+EPSILON_HS = [0, 1, 2, 3, 4, 5, 6, 7]
+TOP_N = 3
+HIST_SET_METHOD = "instance_farmers"
 
 def set_epsilons(
     instance: Instance,
@@ -40,10 +42,10 @@ def set_epsilons(
     return epsilons
 
 
-def set_het_costs(
+def clip_het_costs(
     instance: Instance,
     treatment_ids: set,
-    margin: float = 1
+    margin: float = 10000
 ) -> dict[str, float]:
     """Sample heterogeneous costs for every intermediary."""
     base_het_costs = {
@@ -51,23 +53,32 @@ def set_het_costs(
         for intermediary in instance.intermediaries
     }
 
-    # get min treatment and max control sigmas
-    min_treatment_sigma = min(
-        het_cost for intermediary_id, het_cost in base_het_costs.items()
-        if intermediary_id in treatment_ids
-    )
-    max_control_sigma = min(
+    # get max control sigma; every treated intermediary is clipped above this
+    max_control_sigma = max(
         het_cost for intermediary_id, het_cost in base_het_costs.items()
         if intermediary_id not in treatment_ids
     )
 
-    # scale treatment sigmas
-    scale_factor = max(1, (max_control_sigma + margin) / min_treatment_sigma)
+    # Give each treated intermediary its own floor rather than a shared one. A
+    # single shared floor collapses every treated intermediary whose base cost
+    # falls below it onto the identical value, making them interchangeable.
+    # Spreading the floors by rank keeps the design intent (all treated strictly
+    # above all controls, relative order among treated preserved) while leaving
+    # the costs distinct.
+    treated_by_base_cost = sorted(
+        treatment_ids, key=lambda intermediary_id: base_het_costs[intermediary_id]
+    )
+    treated_floor = {
+        intermediary_id: max_control_sigma + margin * (rank + 1)
+        for rank, intermediary_id in enumerate(treated_by_base_cost)
+    }
 
     het_costs = {}
     for intermediary_id in base_het_costs:
         if intermediary_id in treatment_ids:
-            het_costs[intermediary_id] = base_het_costs[intermediary_id] * scale_factor
+            het_costs[intermediary_id] = max(
+                base_het_costs[intermediary_id], treated_floor[intermediary_id]
+            )
         else:
             het_costs[intermediary_id] = base_het_costs[intermediary_id]
 
@@ -108,7 +119,7 @@ def run_one(
         epsilon_ell=epsilon_ell,
         epsilon_h=epsilon_h,
     )
-    het_costs = set_het_costs(
+    het_costs = clip_het_costs(
         instance=instance,
         treatment_ids=treatment_ids,
     )
@@ -117,7 +128,6 @@ def run_one(
     print("Initializing optimizer...")
     params = OptimizerParams(
         het_costs=het_costs,
-        epsilons=epsilons,
         backend="gurobi",
         vrp_mode="approximate",
         vrp_time_limit_seconds=VRP_TIME_LIMIT_SECONDS,
@@ -135,30 +145,24 @@ def run_one(
         structured_farmer_payments=False,
         dominance_constraints=False,
         early_stop_threshold=float(1e-4),
-        hist_set_method="instance_farmers",
+        hist_set_method=HIST_SET_METHOD,
         pay_unmatched=False,
         seed=optimizer_seed,
         stabilize_final_solution=True
     )
-    summary = optimizer.solve(options)
+    summary = optimizer.solve(options, epsilons=epsilons)
 
+    # epsilons and het_costs are recorded by the summary itself (summary.params);
+    # epsilon_h/epsilon_ell and treatment_ids are job-level and recorded once there.
     return {
         "metadata": {
-            "epsilon_h": epsilon_h,
-            "epsilon_ell": epsilon_ell,
             "optimizer_seed": optimizer_seed,
             "seed_sequence_state": seed_sequence.state,
             "optimizer_seed_sequence_state": (
                 optimizer_seed_sequence.state
             ),
-
-        },
-        "sampled_inputs": {
-            "epsilons": epsilons,
-            "het_costs": het_costs,
         },
         "summary": summary.return_dict(),
-        "treatment_ids": treatment_ids,
     }
 
 def main() -> None:
@@ -211,13 +215,22 @@ def main() -> None:
         },
     }
 
-    top_n_idx    = job_id % 7      # 0..6   (innermost, varies fastest)
-    job_id      //= 7
+    # decode job_id into (replicate, instance, epsilon_h) without clobbering
+    # job_id; one job_id selects exactly one epsilon_h and one instance. job_ids
+    # beyond one full sweep of the grid wrap around and become additional
+    # replicates of each condition.
+    if job_id < 0:
+        raise SystemExit(f"JOB_ID must be non-negative, got {job_id}")
 
-    eps_half_idx = job_id % 2      # 0..1
-    job_id      //= 2
+    remainder = job_id
 
-    instance_idx = job_id          # 0..13  (outermost, varies slowest)
+    eps_h_idx = remainder % len(EPSILON_HS)     # innermost, varies fastest
+    remainder //= len(EPSILON_HS)
+
+    instance_idx = remainder % len(instance_paths)
+
+    epsilon_h = float(EPSILON_HS[eps_h_idx])
+    epsilon_ell = float(EPSILON_ELL)
 
     # load instance
     print("Loading instance...")
@@ -227,51 +240,44 @@ def main() -> None:
     print(f"Loaded instance {instance_path}, setting graph...")
     instance.set_graph(RoadGraph(graph))
 
-    top_n = TOP_N[top_n_idx]
-    status_quo_sorted = sorted(instance.status_quo_quantities.items(), key=lambda x: x[1])
+    top_n = TOP_N
+    # Rank by the status quo the stability constraints actually enforce under
+    # HIST_SET_METHOD, not by instance.original_status_quo_quantities (which averages
+    # the recorded routes and so understates multi-route intermediaries). Ties are
+    # broken by intermediary ID so the treatment group is reproducible.
+    status_quo_quantities = status_quo_quantities_for_method(instance, HIST_SET_METHOD)
+    status_quo_sorted = sorted(
+        status_quo_quantities.items(),
+        key=lambda item: (-item[1], item[0]),
+    )
     treatment_ids = {item[0] for item in status_quo_sorted[:top_n]}
 
     save_path = results_path / f"job_{job_id}.json.gz"
 
-    job_payload: dict[str, Any] = {
-        "experiment_metadata": experiment_metadata,
-        "n_runs": 0,
-        "runs": [],
-        "instance_file": instance_path.name,
-        "instance_index": instance_idx,
-    }
+    job_payload = utils.JobPayload(
+        experiment_metadata=experiment_metadata,
+        instance_file=instance_path.name,
+        instance_index=instance_idx,
+        top_n=top_n,
+        treatment_ids=treatment_ids,
+        epsilon_ell=epsilon_ell,
+        epsilon_h=epsilon_h,
+        epsilon_h_index=eps_h_idx,
+    )
 
-    for epsilon_h in EPSILON_HALVES[eps_half_idx]:
-        run_payload = run_one(
-            job_id=job_id,
-            solver_threads=solver_threads,
-            treatment_ids=treatment_ids,
-            instance=instance,
-            epsilon_ell=EPSILON_ELL,
-            epsilon_h=epsilon_h,
-        )
+    run_payload = run_one(
+        job_id=job_id,
+        solver_threads=solver_threads,
+        treatment_ids=treatment_ids,
+        instance=instance,
+        epsilon_ell=epsilon_ell,
+        epsilon_h=epsilon_h,
+    )
 
-        # format results for correctness
-        safe_run_payload = utils.encode_nonfinite(run_payload)
-        nonfinite_values = utils.find_nonfinite(safe_run_payload)
-        if nonfinite_values:
-            print("Found non-finite values:")
-            for path, value in nonfinite_values:
-                print(f"  {path} = {value!r}")
+    job_payload.add_run(run_payload)
+    job_payload.save(save_path)
 
-            raise ValueError(
-                f"Payload contains {len(nonfinite_values)} non-finite value(s)"
-            )
-
-        # add results to the job payload and save
-        job_payload["runs"].append(safe_run_payload)
-        job_payload["n_runs"] = len(job_payload["runs"])
-        utils.save_json_gz_atomic(
-            payload=job_payload,
-            save_path=save_path,
-        )
-
-        print(f"Saved epsilon_h={epsilon_h} to {save_path}")
+    print(f"Saved epsilon_h={epsilon_h} to {save_path}")
 
 
 if __name__ == "__main__":
