@@ -10,86 +10,90 @@ import numpy as np
 
 from stable_platform_matchings import Optimizer
 from stable_platform_matchings.optimization.options import OptimizerParams, SolverOptions
-from stable_platform_matchings.domain.hist_sets import (
-    status_quo_quantities_for_method,
-)
 from stable_platform_matchings.domain.instance import Instance
 from stable_platform_matchings.graphs.road_graphs import RoadGraph
 import stable_platform_matchings.experiments.utils as utils
 
 
-BASE_SEED = 20260918
+N_RUNS = 10
+BASE_SEED = 20260806
+MIN_QUANTITY = 0.1
+MAX_QUANTITY = 9.0
+MAX_PERTURB = 0.5
+MIN_EPSILON = 0.0
+MAX_EPSILON = 6.0
+HET_COST_MEAN = 0.0
+HET_COST_SD = 100_000.0
 VRP_TIME_LIMIT_SECONDS = 900
 
-EPSILON_ELLS = [0]
-TOP_N = [1, 2, 3]
-HIST_SET_METHOD = "instance_farmers"
-EPSILON_H_GROUPS = [
-    [0, 1, 2, 3, 4],
-    [5, 6, 7, 8, 9],
-]
 
-def set_epsilons(
+def perturb_quantities(
     instance: Instance,
-    treatment_ids: set,
-    epsilon_h: float,
-    epsilon_ell: float,
+    rng: np.random.Generator,
+) -> dict[str, float]:
+    """Perturb, round down, and clip each farmer's quantity."""
+    quantities = {}
+
+    for farmer in instance.farmers:
+        perturbation = rng.uniform(-MAX_PERTURB, MAX_PERTURB)
+        perturbed = farmer.quantity + perturbation
+        rounded_down = np.floor(perturbed * 10.0) / 10.0
+        clipped = np.clip(
+            rounded_down,
+            MIN_QUANTITY,
+            MAX_QUANTITY,
+        )
+
+        quantities[farmer.id] = float(clipped)
+
+    return quantities
+
+
+def sample_epsilons(
+    instance: Instance,
+    rng: np.random.Generator,
 ) -> dict[str, float]:
     """Sample an epsilon for every intermediary."""
-    epsilons = {}
-    for intermediary in instance.intermediaries:
-        if intermediary.id in treatment_ids:
-            epsilons[intermediary.id] = epsilon_h
-        else:
-            epsilons[intermediary.id] = epsilon_ell
-    return epsilons
-
-
-def clip_het_costs(
-    instance: Instance,
-    treatment_ids: set,
-    margin: float = 100
-) -> dict[str, float]:
-    """Sample heterogeneous costs for every intermediary."""
-    base_het_costs = {
-        intermediary.id: float(2.0 * instance.dist_to_mill[intermediary.id])
+    return {
+        intermediary.id: float(
+            rng.uniform(MIN_EPSILON, MAX_EPSILON)
+        )
         for intermediary in instance.intermediaries
     }
 
-    # get min treatment and max control sigmas
-    max_control_sigma = max(
-        het_cost for intermediary_id, het_cost in base_het_costs.items()
-        if intermediary_id not in treatment_ids
-    )
 
-    het_costs = {}
-    for intermediary_id in base_het_costs:
-        if intermediary_id in treatment_ids:
-            het_costs[intermediary_id] = max(base_het_costs[intermediary_id], max_control_sigma + margin)
-        else:
-            het_costs[intermediary_id] = base_het_costs[intermediary_id]
-
-    return het_costs
+def perturb_het_costs(
+    instance: Instance,
+    rng: np.random.Generator,
+) -> dict[str, float]:
+    """Sample heterogeneous costs for every intermediary."""
+    return {
+        intermediary.id: float(
+            4.0 * instance.dist_to_mill[intermediary.id]
+            + rng.normal(HET_COST_MEAN, HET_COST_SD)
+        )
+        for intermediary in instance.intermediaries
+    }
 
 
 def run_one(
     *,
     job_id: int,
-    optimizer: Optimizer,
-    treatment_ids: set,
-    instance: Instance,
-    epsilon_ell: float,
-    epsilon_h: float,
+    run_index: int,
+    instance_paths: list[Path],
+    graph: Any,
+    solver_threads: int
 ) -> dict[str, Any]:
 
     # set random seeding
     print("Setting random seeding...")
     seed_sequence = np.random.SeedSequence(
-        [BASE_SEED, job_id]
+        [BASE_SEED, job_id, run_index]
     )
-    optimizer_seed_sequence = (
-        seed_sequence.spawn(1)
-    )[0]
+    sampling_seed_sequence, optimizer_seed_sequence = (
+        seed_sequence.spawn(2)
+    )
+    rng = np.random.default_rng(sampling_seed_sequence)
     optimizer_seed = int(
         optimizer_seed_sequence.generate_state(
             1,
@@ -97,48 +101,113 @@ def run_one(
         )[0]
     )
 
+    # load instance and perturb quantities
+    print("Loading instance...")
+    instance_index = int(rng.integers(len(instance_paths)))
+    instance_path = instance_paths[instance_index]
+    initial_instance = Instance.from_yaml(instance_path)
+    quantities = perturb_quantities(
+        instance=initial_instance,
+        rng=rng,
+    )
+    instance = Instance.from_yaml(
+        instance_path,
+        force_quantities=quantities,
+    )
+    print(f"Loaded instance {instance_path}, setting graph...")
+    instance.set_graph(RoadGraph(graph))
 
     # sample inputs
     print("Sampling inputs...")
-    epsilons = set_epsilons(
+    epsilons = sample_epsilons(
         instance=instance,
-        treatment_ids=treatment_ids,
-        epsilon_ell=epsilon_ell,
-        epsilon_h=epsilon_h,
+        rng=rng,
     )
+    het_costs = perturb_het_costs(
+        instance=instance,
+        rng=rng,
+    )
+
+    # initialize optimizer
+    print("Initializing optimizer...")
+    params = OptimizerParams(
+        het_costs=het_costs,
+        backend="gurobi",
+        vrp_mode="approximate",
+        vrp_time_limit_seconds=VRP_TIME_LIMIT_SECONDS,
+        threads=solver_threads
+    )
+    optimizer = Optimizer(
+        instance=instance,
+        params=params,
+    )
+
     # solve
-    print("Solving...")
-    options = SolverOptions(
+    print("Solving with exact solver...")
+    options_exact = SolverOptions(
         strategy="exact",
         structured_farmer_payments=False,
         dominance_constraints=False,
-        early_stop_threshold=float(1e-4),
-        hist_set_method=HIST_SET_METHOD,
+        early_stop_threshold=1e-4,
+        hist_set_method="instance_farmers",
         pay_unmatched=False,
         seed=optimizer_seed,
         stabilize_final_solution=True
     )
-    summary = optimizer.solve(options, epsilons=epsilons)
+    summary_exact = optimizer.solve(options_exact, epsilons=epsilons)
 
-    # epsilons and het_costs are recorded by the summary itself (summary.params);
-    # epsilon_ell and treatment_ids are job-level and recorded once there. epsilon_h
-    # stays because it varies across the runs within a job.
+    print("Solving with accelerated heuristic...")
+    options_heuristic = SolverOptions(
+        strategy="heuristic_accelerated",
+        structured_farmer_payments=False,
+        dominance_constraints=False,
+        early_stop_threshold=1e-4,
+        hist_set_method="instance_farmers",
+        pay_unmatched=False,
+        seed=optimizer_seed,
+        stabilize_final_solution=True
+    )
+    summary_heuristic = optimizer.solve(options_heuristic, epsilons=epsilons)
+
+    print("Solving with network-prioritized matching...")
+    options_npm = SolverOptions(
+        strategy="network_prioritized_capped",
+        structured_farmer_payments=False,
+        dominance_constraints=False,
+        early_stop_threshold=1e-4,
+        hist_set_method="instance_farmers",
+        pay_unmatched=False,
+        seed=optimizer_seed,
+        stabilize_final_solution=True
+        )
+    summary_npm = optimizer.solve(options_npm, epsilons=epsilons)
+
     return {
+        "schema_version": 1,
         "metadata": {
-            "epsilon_h": epsilon_h,
+            "run_index": run_index,
             "optimizer_seed": optimizer_seed,
             "seed_sequence_state": seed_sequence.state,
+            "sampling_seed_sequence_state": (
+                sampling_seed_sequence.state
+            ),
             "optimizer_seed_sequence_state": (
                 optimizer_seed_sequence.state
             ),
+            "instance_file": instance_path.name,
+            "instance_index": instance_index,
         },
-        "summary": summary.return_dict(),
+        # epsilons and het_costs are recorded by the summary itself
+        # (summary.params); farmer quantities by its instance_snapshot.
+        "summary_exact": summary_exact.return_dict(),
+        "summary_heuristic": summary_heuristic.return_dict(),
+        "summary_npm": summary_npm.return_dict()
     }
 
 def main() -> None:
     if len(sys.argv) != 2:
         raise SystemExit("Usage: python experiment.py JOB_ID")
-
+    
     job_id = int(sys.argv[1])
 
     # get data paths
@@ -170,114 +239,56 @@ def main() -> None:
         graph = pickle.load(file)
 
     solver_threads = utils.get_solver_threads()
+
     experiment_metadata = {
         "experiment": "exp_8",
         "base_seed": BASE_SEED,
         "job_id": job_id,
         "python_version": platform.python_version(),
         "numpy_version": np.__version__,
+        "stable_platform_matchings_version": utils.package_version(
+            "stable-platform-matchings"
+        ),
         "gurobipy_version": utils.package_version("gurobipy"),
         "solver_threads": solver_threads,
         "constants": {
+            "min_quantity": MIN_QUANTITY,
+            "max_quantity": MAX_QUANTITY,
+            "max_perturb": MAX_PERTURB,
+            "min_epsilon": MIN_EPSILON,
+            "max_epsilon": MAX_EPSILON,
+            "het_cost_mean": HET_COST_MEAN,
+            "het_cost_sd": HET_COST_SD,
             "vrp_time_limit_seconds": (
                 VRP_TIME_LIMIT_SECONDS
             ),
         },
     }
 
-    # decode job_id into (replicate, instance, epsilon_ell, epsilon_h group,
-    # top_n) without clobbering job_id; job_ids beyond one full sweep of the
-    # grid wrap around and become additional replicates of each condition.
-    if job_id < 0:
-        raise SystemExit(f"JOB_ID must be non-negative, got {job_id}")
-
-    remainder = job_id
-
-    top_n_idx = remainder % len(TOP_N)          # innermost, varies fastest
-    remainder //= len(TOP_N)
-
-    eps_h_group_idx = remainder % len(EPSILON_H_GROUPS)
-    remainder //= len(EPSILON_H_GROUPS)
-
-    eps_ell_idx = remainder % len(EPSILON_ELLS)
-    remainder //= len(EPSILON_ELLS)
-
-    instance_idx = remainder % len(instance_paths)
-    remainder //= len(instance_paths)
-
-    replicate_idx = remainder                   # outermost, varies slowest
-
-    # load instance
-    print("Loading instance...")
-    instance_path = instance_paths[instance_idx]
-    instance = Instance.from_yaml(instance_path)
-
-    print(f"Loaded instance {instance_path}, setting graph...")
-    instance.set_graph(RoadGraph(graph))
-
-    top_n = TOP_N[top_n_idx]
-    # Rank by the status quo the stability constraints actually enforce under
-    # HIST_SET_METHOD, not by instance.original_status_quo_quantities (which averages
-    # the recorded routes and so understates multi-route intermediaries). Ties are
-    # broken by intermediary ID so the treatment group is reproducible.
-    status_quo_quantities = status_quo_quantities_for_method(instance, HIST_SET_METHOD)
-    status_quo_sorted = sorted(
-        status_quo_quantities.items(),
-        key=lambda item: (-item[1], item[0]),
-    )
-    treatment_ids = {item[0] for item in status_quo_sorted[:top_n]}
-
     save_path = results_path / f"job_{job_id}.json.gz"
 
-    epsilon_hs = EPSILON_H_GROUPS[eps_h_group_idx]
-
     job_payload = utils.JobPayload(
+        schema_version=1,
+        job_id=job_id,
         experiment_metadata=experiment_metadata,
-        instance_file=instance_path.name,
-        instance_index=instance_idx,
-        top_n=top_n,
-        treatment_ids=treatment_ids,
-        epsilon_ell=EPSILON_ELLS[eps_ell_idx],
-        epsilon_h_group_index=eps_h_group_idx,
-        epsilon_h_group=epsilon_hs,
-        replicate_index=replicate_idx,
     )
 
-    epsilon_ell = EPSILON_ELLS[eps_ell_idx]
-
-    # het_costs depend only on treatment_ids, so one Optimizer serves the whole
-    # epsilon_h group: its VRP routing costs are computed once rather than per run.
-    het_costs = clip_het_costs(
-        instance=instance,
-        treatment_ids=treatment_ids,
-    )
-    print("Initializing optimizer...")
-    optimizer = Optimizer(
-        instance=instance,
-        params=OptimizerParams(
-            het_costs=het_costs,
-            backend="gurobi",
-            vrp_mode="approximate",
-            vrp_time_limit_seconds=VRP_TIME_LIMIT_SECONDS,
-            threads=solver_threads,
-        ),
-    )
-
-    for epsilon_h in epsilon_hs:
+    for run_index in range(N_RUNS):
         run_payload = run_one(
             job_id=job_id,
-            optimizer=optimizer,
-            treatment_ids=treatment_ids,
-            instance=instance,
-            epsilon_ell=epsilon_ell,
-            epsilon_h=float(epsilon_h),
+            run_index=run_index,
+            instance_paths=instance_paths,
+            graph=graph,
+            solver_threads=solver_threads
         )
 
-        # save after each run so a timeout keeps the completed ones
+        # format results for correctness
         job_payload.add_run(run_payload)
         job_payload.save(save_path)
 
-        print(f"Saved epsilon_h={epsilon_h} to {save_path}")
+        print(
+            f"Saved run {run_index} ({job_payload.n_runs}/{N_RUNS}) to {save_path}"
+        )
 
 
 if __name__ == "__main__":
