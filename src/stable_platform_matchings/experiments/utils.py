@@ -160,6 +160,64 @@ def package_version(package: str) -> str | None:
         return None
 
 
+def _git_state(repo_dir: Path) -> dict[str, Any]:
+    """Return the commit and dirty flag of the repo containing `repo_dir`, if any."""
+    import subprocess
+
+    def run(*args: str) -> str | None:
+        try:
+            result = subprocess.run(
+                ["git", *args], cwd=repo_dir, capture_output=True, text=True, timeout=10
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return result.stdout.strip() if result.returncode == 0 else None
+
+    status = run("status", "--porcelain", "--untracked-files=no")
+    return {
+        "commit": run("rev-parse", "HEAD"),
+        "has_uncommitted_changes": None if status is None else bool(status),
+    }
+
+
+def runtime_environment() -> dict[str, Any]:
+    """
+    Record the interpreter, libraries and code version this process actually uses.
+
+    Unlike `package_version`, which reads installed-package metadata, this reports what
+    was imported: the running interpreter, the Gurobi library version gurobipy links
+    against, and where gurobipy and numpy were loaded from (venv vs cluster module).
+    """
+    import platform
+    import socket
+    import sys
+
+    import gurobipy as gp
+
+    import stable_platform_matchings
+
+    package_dir = Path(stable_platform_matchings.__file__).resolve().parent
+
+    return {
+        "python_executable": sys.executable,
+        "python_version": platform.python_version(),
+        "python_prefix": sys.prefix,
+        "in_virtualenv": sys.prefix != sys.base_prefix,
+        "gurobi_library_version": ".".join(str(part) for part in gp.gurobi.version()),
+        "gurobipy_file": gp.__file__,
+        "numpy_version": np.__version__,
+        "numpy_file": np.__file__,
+        "stable_platform_matchings_file": str(package_dir),
+        "git": _git_state(package_dir),
+        "hostname": socket.gethostname(),
+        "pythonpath": os.environ.get("PYTHONPATH"),
+        "loaded_modules": os.environ.get("LOADEDMODULES"),
+        "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
+        "slurm_array_job_id": os.environ.get("SLURM_ARRAY_JOB_ID"),
+        "slurm_array_task_id": os.environ.get("SLURM_ARRAY_TASK_ID"),
+    }
+
+
 
 def snapshot_status_quo_quantity(intermediary: dict[str, Any]) -> float:
     """
