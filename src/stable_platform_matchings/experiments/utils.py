@@ -180,6 +180,41 @@ def _git_state(repo_dir: Path) -> dict[str, Any]:
     }
 
 
+def source_fingerprint(package_dir: Path | None = None) -> str:
+    """
+    SHA-256 over the package's .py files (relative path and contents, sorted by path).
+
+    Works without git (e.g. code copied to the cluster with scp): compute it on both
+    machines and compare to confirm the cluster ran the same source.
+    """
+    import hashlib
+
+    if package_dir is None:
+        import stable_platform_matchings
+
+        package_dir = Path(stable_platform_matchings.__file__).resolve().parent
+
+    digest = hashlib.sha256()
+    for path in sorted(package_dir.rglob("*.py")):
+        if "__pycache__" in path.parts:
+            continue
+        digest.update(path.relative_to(package_dir).as_posix().encode())
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def file_sha256(path: str | Path) -> str | None:
+    """SHA-256 of one file's contents, or None if it cannot be read."""
+    import hashlib
+
+    try:
+        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
 def runtime_environment() -> dict[str, Any]:
     """
     Record the interpreter, libraries and code version this process actually uses.
@@ -209,6 +244,10 @@ def runtime_environment() -> dict[str, Any]:
         "numpy_file": np.__file__,
         "stable_platform_matchings_file": str(package_dir),
         "git": _git_state(package_dir),
+        # git is absent when code is copied over by scp; these hashes identify the code anyway
+        "source_sha256": source_fingerprint(package_dir),
+        "script_path": os.path.abspath(sys.argv[0]) if sys.argv and sys.argv[0] else None,
+        "script_sha256": file_sha256(sys.argv[0]) if sys.argv and sys.argv[0] else None,
         "hostname": socket.gethostname(),
         "pythonpath": os.environ.get("PYTHONPATH"),
         "loaded_modules": os.environ.get("LOADEDMODULES"),
