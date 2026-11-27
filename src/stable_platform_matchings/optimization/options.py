@@ -37,6 +37,8 @@ class OptimizerParams:
     print_width: int = 80
     threads: int = 1
     vrp_time_limit_seconds: int | float = gp.GRB.INFINITY
+    # relative MIP optimality gap for the VRP solves (Gurobi's MIPGap); 1e-4 is Gurobi's default
+    vrp_mip_gap: float = 1e-4
 
     def __post_init__(self) -> None:
         if type(self.verbose) is not bool:
@@ -74,6 +76,12 @@ class OptimizerParams:
 
         if self.vrp_time_limit_seconds <= 0:
             raise ValueError("vrp_time_limit_seconds must be positive")
+
+        if not isinstance(self.vrp_mip_gap, Real) or isinstance(self.vrp_mip_gap, bool):
+            raise TypeError("vrp_mip_gap must be numeric")
+
+        if self.vrp_mip_gap < 0:
+            raise ValueError("vrp_mip_gap must be non-negative")
 
         # validate heterogenous costs
         intermediary_ids = {intermediary.id for intermediary in instance.intermediaries}

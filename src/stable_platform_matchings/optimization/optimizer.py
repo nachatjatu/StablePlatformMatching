@@ -241,6 +241,8 @@ class Optimizer:
             strategy=self.options.strategy,
             epsilons=dict(self.epsilons)
         )
+        # shared with the solver, so VRPs solved lazily during this solve are included
+        self.instance_summary.vrp_solves = self.vrp_solver.solve_log
 
         self.output.section(f"Strategy: {self.options.strategy}")
         self.output.metric("Farmers", self.n_farmers, precision=0)
@@ -1651,7 +1653,8 @@ class Optimizer:
             n_vehicles_lower_bound=1,
             n_vehicles_upper_bound=self.n_intermediaries,
             threads=self.params.threads,
-            time_limit_seconds=self.params.vrp_time_limit_seconds
+            time_limit_seconds=self.params.vrp_time_limit_seconds,
+            mip_gap=self.params.vrp_mip_gap,
         )
         min_trucks = len(min_cost_matching.routes)
 
@@ -1676,7 +1679,8 @@ class Optimizer:
                     n_vehicles_lower_bound=n_trucks, 
                     n_vehicles_upper_bound=n_trucks, 
                     threads=self.params.threads,
-                    time_limit_seconds=self.params.vrp_time_limit_seconds
+                    time_limit_seconds=self.params.vrp_time_limit_seconds,
+                    mip_gap=self.params.vrp_mip_gap,
                 )
                 cost = matching.cost
 
@@ -1715,6 +1719,7 @@ class Optimizer:
                     n_vehicles_upper_bound=k,
                     threads=self.params.threads,
                     time_limit_seconds=self.params.vrp_time_limit_seconds,
+                    mip_gap=self.params.vrp_mip_gap,
                 )
                 cost = matching.cost
             elif self.params.vrp_mode == "approximate":

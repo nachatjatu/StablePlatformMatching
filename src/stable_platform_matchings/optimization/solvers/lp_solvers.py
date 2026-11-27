@@ -168,13 +168,16 @@ class GurobiVRPSolver:
             instance (Instance): the current platform instance.
         """
         self.instance = instance
+        # one diagnostics record per solve: status, achieved gap, bound, runtime
+        self.solve_log: list[dict[str, object]] = []
 
     def solve(
-        self, 
-        n_vehicles_lower_bound: int, 
-        n_vehicles_upper_bound: int, 
-        threads: int, 
-        time_limit_seconds: int | float = 4 * 60 * 60
+        self,
+        n_vehicles_lower_bound: int,
+        n_vehicles_upper_bound: int,
+        threads: int,
+        time_limit_seconds: int | float = 4 * 60 * 60,
+        mip_gap: float = 1e-4,
     ) -> Matching:
         """
         Solve the VRP with a bound on number of vehicles.
@@ -184,6 +187,8 @@ class GurobiVRPSolver:
             n_vehicles_upper_bound (int): maximum number of trucks available.
             time_limit_seconds (int, optional): time limit for VRP solver.
                 defaults to 4 hours.
+            mip_gap (float, optional): relative MIP optimality gap (Gurobi's MIPGap).
+                defaults to 1e-4, Gurobi's default.
 
         Raises:
             RuntimeError: graph tree not initialized.
@@ -200,6 +205,7 @@ class GurobiVRPSolver:
         model = gp.Model("VRP")
         model.setParam("Threads", threads)
         model.setParam("TimeLimit", time_limit_seconds)
+        model.setParam("MIPGap", mip_gap)
 
         # add binary variables for each farmer and intermediary
         farmer_ids = [farmer.id for farmer in self.instance.farmers]
@@ -315,6 +321,27 @@ class GurobiVRPSolver:
         self._require_solution(model, "VRP")
 
         total_cost = model.ObjVal
+
+        # record diagnostics; a time-limited solve returns its incumbent, so flag it
+        proven_optimal = model.Status == gp.GRB.OPTIMAL
+        self.solve_log.append({
+            "n_vehicles_lower_bound": n_vehicles_lower_bound,
+            "n_vehicles_upper_bound": n_vehicles_upper_bound,
+            "status": int(model.Status),
+            "proven_optimal": proven_optimal,
+            "objective": total_cost,
+            "best_bound": model.ObjBound,
+            "achieved_mip_gap": model.MIPGap,
+            "mip_gap_tolerance": mip_gap,
+            "time_limit_seconds": time_limit_seconds,
+            "runtime_seconds": model.Runtime,
+        })
+        if not proven_optimal:
+            print(
+                f"WARNING: VRP ({n_vehicles_lower_bound}-{n_vehicles_upper_bound} trucks) "
+                f"not proven optimal (status={model.Status}, gap={model.MIPGap:.4%}); "
+                "using incumbent."
+            )
 
         # extract the matching
         routes = []

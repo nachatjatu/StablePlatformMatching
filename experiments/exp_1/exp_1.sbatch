@@ -1,13 +1,11 @@
 #!/bin/bash
 #SBATCH --job-name=exp_1
-#SBATCH --array=0-391%20
-#SBATCH --time=01:00:00
+#SBATCH --array=0-195%20
+#SBATCH --time=03:00:00
 #SBATCH --mem=16G
 #SBATCH --cpus-per-task=4
 #SBATCH --output=logs/exp_1/out/%x_%A_%a.out
 #SBATCH --error=logs/exp_1/err/%x_%A_%a.err
-
-source .venv/bin/activate
 
 # Load required modules
 ml gurobi/11.0.2
@@ -22,6 +20,11 @@ ml py-scipy/1.16.0_py312
 
 # cd to repo root (wherever sbatch was submitted from)
 cd $SLURM_SUBMIT_DIR
+
+# activate the venv after loading modules, so its python comes first on PATH
+source .venv/bin/activate
+echo "Using python: $(which python3) ($(python3 --version 2>&1))"
+module list 2>&1
 
 # Keep all native libraries within the CPUs requested from SLURM
 export OMP_NUM_THREADS=$SLURM_CPUS_PER_TASK

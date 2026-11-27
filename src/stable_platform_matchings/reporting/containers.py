@@ -214,6 +214,9 @@ class InstanceSummary:
     forced_lower_bound: float | None = None
     forced_upper_bound: float | None = None
 
+    # diagnostics of every VRP solve behind this optimizer's routing costs
+    vrp_solves: list = field(default_factory=list)
+
     def return_dict(self) -> dict[str, object]:
         return {
             "instance_snapshot": self.instance_snapshot,
@@ -225,6 +228,7 @@ class InstanceSummary:
                 "vrp_time_limit_seconds": (
                     self.params.vrp_time_limit_seconds
                 ),
+                "vrp_mip_gap": self.params.vrp_mip_gap,
                 "threads": self.params.threads,
             },
             "strategy": self.strategy,
@@ -247,4 +251,5 @@ class InstanceSummary:
             "rel_gap": self.rel_gap,
             "forced_lower_bound": self.forced_lower_bound,
             "forced_upper_bound": self.forced_upper_bound,
+            "vrp_solves": [dict(record) for record in self.vrp_solves],
         }
