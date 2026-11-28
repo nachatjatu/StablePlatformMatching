@@ -1,7 +1,7 @@
 #!/bin/bash
 #SBATCH --job-name=exp_17
 #SBATCH --array=0-139%20
-#SBATCH --time=12:00:00
+#SBATCH --time=03:00:00
 #SBATCH --mem=16G
 #SBATCH --cpus-per-task=4
 #SBATCH --output=logs/exp_17/out/%x_%A_%a.out
