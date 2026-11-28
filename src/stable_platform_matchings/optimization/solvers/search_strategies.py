@@ -506,6 +506,8 @@ def solve_branch_paper_bnb(
     # update lower bound if evaluating root
     if not branch.forced_match and not branch.forced_unmatch:
         optimizer.instance_summary.forced_lower_bound = forced_lb_result.platform_profit
+        optimizer.instance_summary.efficient_set = sorted(branch.min_cost_set)
+        optimizer.instance_summary.efficient_cost = branch.min_cost
 
     # update global lower bound if forced lower bound is tighter (found a better feasible sol'n)
     if optimizer.exceeds_global_lb(

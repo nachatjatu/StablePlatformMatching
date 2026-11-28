@@ -213,6 +213,10 @@ class InstanceSummary:
 
     forced_lower_bound: float | None = None
     forced_upper_bound: float | None = None
+    # the root's minimum-cost (efficient) matching, set by paper_bnb: its intermediaries
+    # and its transport cost (routing plus fixed costs)
+    efficient_set: list[str] | None = None
+    efficient_cost: float | None = None
 
     # diagnostics of every VRP solve behind this optimizer's routing costs
     vrp_solves: list = field(default_factory=list)
@@ -251,5 +255,7 @@ class InstanceSummary:
             "rel_gap": self.rel_gap,
             "forced_lower_bound": self.forced_lower_bound,
             "forced_upper_bound": self.forced_upper_bound,
+            "efficient_set": self.efficient_set,
+            "efficient_cost": self.efficient_cost,
             "vrp_solves": [dict(record) for record in self.vrp_solves],
         }

@@ -1,7 +1,7 @@
 import numpy as np
 import time
 from collections.abc import Mapping
-from dataclasses import fields
+from dataclasses import fields, replace
 from itertools import combinations
 from pprint import pformat
 
@@ -325,6 +325,29 @@ class Optimizer:
         )
 
         return self.instance_summary
+
+    def set_het_costs(self, het_costs: Mapping[str, float]) -> None:
+        """
+        Replace the intermediaries' heterogeneous (fixed) costs, keeping the cached VRP
+        routing costs.
+
+        Routing costs depend only on the number of trucks, not on who drives them, so
+        they stay valid when fixed costs change. This lets one Optimizer, and its
+        expensive exact VRP solves, be reused across a sweep over fixed costs. Every
+        het-cost-dependent cache is rebuilt here, and `solve` resets the rest.
+
+        Args:
+            het_costs (Mapping[str, float]): maps intermediary ID to heterogeneous cost.
+        """
+        params = replace(self.params, het_costs=dict(het_costs))
+        params.validate(self.instance)
+
+        self.params = params
+        self.het_costs = params.het_costs
+
+        initial_set_to_cost = self._initialize_intermediary_set_to_cost()
+        self._initial_intermediary_set_to_cost = initial_set_to_cost.copy()
+        self.intermediary_set_to_cost = initial_set_to_cost.copy()
 
     def initialize_branch(self, branch: Branch) -> bool:
         """
