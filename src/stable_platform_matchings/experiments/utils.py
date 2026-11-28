@@ -250,6 +250,7 @@ def runtime_environment() -> dict[str, Any]:
         "script_sha256": file_sha256(sys.argv[0]) if sys.argv and sys.argv[0] else None,
         "hostname": socket.gethostname(),
         "pythonpath": os.environ.get("PYTHONPATH"),
+        "pythonhashseed": os.environ.get("PYTHONHASHSEED"),
         "loaded_modules": os.environ.get("LOADEDMODULES"),
         "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
         "slurm_array_job_id": os.environ.get("SLURM_ARRAY_JOB_ID"),

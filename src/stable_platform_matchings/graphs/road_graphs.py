@@ -5,7 +5,9 @@ import geopandas as gpd
 import matplotlib.pyplot as plt
 import networkx as nx
 import osmnx as ox
+import numpy as np
 from matplotlib.lines import Line2D
+from scipy.spatial import cKDTree
 from shapely.geometry import Point
 
 GraphNode: TypeAlias = Hashable
@@ -40,6 +42,8 @@ class RoadGraph:
         "living_street": "dirt",
     }
     LOCAL_CRS = "EPSG:4326"
+    # links added to join disconnected road fragments are treated as unmapped dirt tracks
+    CONNECTOR_HIGHWAY = "track"
 
     def __init__(self, graph: nx.MultiDiGraph) -> None:
         self.mapping_surfaces: dict[str | None, str] = RoadGraph.MAPPING_SURFACES
@@ -57,27 +61,38 @@ class RoadGraph:
         """
         G = self.graph.to_undirected()
 
-        # 1. connect the graph
-        #   a. get all connected components
-        components = list(nx.connected_components(G))
+        # 1. connect the graph: join every smaller component to the largest one by
+        #    its geographically closest pair of nodes, as a dirt link whose length is
+        #    the straight-line distance (in the graph CRS, metres). Node ids mix int
+        #    and str, so everything is ordered by str(node) to stay independent of
+        #    hash-seeded set iteration.
+        components = sorted(
+            (sorted(component, key=str) for component in nx.connected_components(G)),
+            key=lambda nodes: (-len(nodes), str(nodes[0])),
+        )
 
         if not components:
             raise ValueError("The road graph contains no nodes.")
 
-        main_component = max(components, key=len)
-        main_connector = list(G.subgraph(main_component).nodes())[0]
+        main_nodes = components[0]
+        main_xy = np.array([self._node_xy(node) for node in main_nodes])
+        main_tree = cKDTree(main_xy)
 
-        for component in components:
-            if component == main_component:
-                continue
-
-            component_connector = list(G.subgraph(component).nodes())[0]
+        for component in components[1:]:
+            component_xy = np.array([self._node_xy(node) for node in component])
+            distances, indices = main_tree.query(component_xy)
+            # closest pair, ties broken by node ids
+            length, _, _, component_node, main_node = min(
+                (float(distance), str(node), str(main_nodes[index]), node, main_nodes[index])
+                for node, distance, index in zip(component, distances, indices, strict=True)
+            )
 
             G.add_edge(
-                main_connector,
-                component_connector,
-                highway="trunk",
-                length=0.0,
+                main_node,
+                component_node,
+                highway=RoadGraph.CONNECTOR_HIGHWAY,
+                length=length,
+                connector=True,
             )
 
         # 2. add additional weights for different surface types
@@ -130,6 +145,11 @@ class RoadGraph:
         assert nx.is_connected(new_G)  # sanity check that graph is connected
 
         return new_G
+
+    def _node_xy(self, node: GraphNode) -> tuple[float, float]:
+        """Projected (x, y) coordinates of a graph node."""
+        data = self.graph.nodes[node]
+        return float(data["x"]), float(data["y"])
 
     def get_closest_points(self, all_points: list[tuple[float, float]]) -> list[GraphNode]:
         """
@@ -202,23 +222,28 @@ class RoadGraph:
         # extract minimum spanning tree
         T_complete = nx.minimum_spanning_tree(complete_graph, weight="weight")
 
-        # add shortest path edges between stops
-        edges_to_add = set()
+        # add shortest path edges between stops; dicts (not sets) keep insertion order,
+        # so nothing below depends on hash-seeded iteration order
+        edges_to_add: dict[tuple[GraphNode, GraphNode], None] = {}
         for node_1, node_2 in T_complete.edges():
             path = nx.shortest_path(self.undirected_graph, node_1, node_2, weight="weight")
             # add edges to connect stops
             for s in range(len(path) - 1):
                 edge_fwd, edge_rev = (path[s], path[s + 1]), (path[s + 1], path[s])
                 if edge_fwd not in edges_to_add and edge_rev not in edges_to_add:
-                    edges_to_add.add(edge_fwd)
+                    edges_to_add[edge_fwd] = None
 
-        # extract minimum spanning tree
-        T = self.undirected_graph.edge_subgraph(list(edges_to_add))
-        T = nx.minimum_spanning_tree(T, weight="weight")
+        # extract minimum spanning tree (from a concrete graph built in a fixed order,
+        # since an edge_subgraph view iterates its nodes in set order)
+        T_union = nx.Graph()
+        T_union.add_edges_from(
+            (u, v, self.undirected_graph[u][v]) for u, v in edges_to_add
+        )
+        T = nx.minimum_spanning_tree(T_union, weight="weight")
 
         # create a subgraph of the original graph containing only
         # the edges in T that are in between the stops
-        edges_to_add_subgraph = set()
+        edges_to_add_subgraph: dict[tuple[GraphNode, GraphNode], None] = {}
         seen_stops = []
         for stop_1 in all_stops:
             _, paths = nx.single_source_dijkstra(T, stop_1, weight="weight")
@@ -227,7 +252,7 @@ class RoadGraph:
                 for s in range(len(path) - 1):
                     edge_fwd, edge_rev = (path[s], path[s + 1]), (path[s + 1], path[s])
                     if edge_fwd not in edges_to_add_subgraph and edge_rev not in edges_to_add_subgraph:
-                        edges_to_add_subgraph.add(edge_fwd)
+                        edges_to_add_subgraph[edge_fwd] = None
             seen_stops.append(stop_1)
 
         self.iteratively_prune(T, all_stops_set)
