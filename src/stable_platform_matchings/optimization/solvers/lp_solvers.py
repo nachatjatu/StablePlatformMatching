@@ -158,6 +158,7 @@ class GurobiVRPSolver:
     """
 
     OBJ_TOL = 1.0
+    OBJ_REL_TOL = 1e-6
     SEL_TOL = 0.5
 
     def __init__(self, instance: Instance) -> None:
@@ -361,7 +362,10 @@ class GurobiVRPSolver:
 
         # check if the objective match
         print("Gap", total_cost, alt_cost)
-        if abs(total_cost - alt_cost) > GurobiVRPSolver.OBJ_TOL:
+        # Gurobi's integrality tolerance (1e-5) times large coefficients (e.g. the truck
+        # fixed cost) can shift ObjVal by a few dollars, so allow a small relative slack
+        tolerance = max(GurobiVRPSolver.OBJ_TOL, GurobiVRPSolver.OBJ_REL_TOL * abs(alt_cost))
+        if abs(total_cost - alt_cost) > tolerance:
             raise ValueError(f"Objective mismatch: {total_cost} != {alt_cost}")
 
         return matching
