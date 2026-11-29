@@ -1143,6 +1143,8 @@ class Optimizer:
         n_added_cols = 0
         if lamb is not None:
             while True:
+                if self.interruptible and self.time_limit_reached():
+                    raise SearchTimeLimit("Dual column-generation solve")
                 # prize new intermediary sets
                 intermediary_id_to_prize = {
                     self.intermediary_ids[i]: (

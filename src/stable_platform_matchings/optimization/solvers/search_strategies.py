@@ -772,18 +772,49 @@ def solve_lagrangian_bnp(
 
     while True:
         # solve each branch to be evaluated; add to active queue as needed
+        timed_out = False
         for branch in branches_to_evaluate:
-            branch_solution = solve_branch_lagrangian_bnp(
-                optimizer=optimizer, 
-                branch=branch
-            )
+            # same time-limit handling as solve_paper_bnb: any node may be abandoned mid-solve;
+            # if the root is, there is no incumbent and the method has no solution (censored)
+            if optimizer.time_limit_reached():
+                timed_out = True
+                break
+            optimizer.interruptible = True
+            try:
+                branch_solution = solve_branch_lagrangian_bnp(
+                    optimizer=optimizer,
+                    branch=branch
+                )
+            except Exception as error:
+                if not _is_time_limit(error):
+                    raise
+                timed_out = True
+                break
+            finally:
+                optimizer.interruptible = False
             if branch_solution.status in ["stop", "integral", "infeasible"]:
                 continue
             elif branch_solution.status in ["fractional"]:
                 active_branches.append(branch_solution)
 
+        if timed_out:
+            optimizer.instance_summary.termination = "time_limit"
+            previous_lb = optimizer.best_lb
+            previous_ub = optimizer.best_ub
+            optimizer.record_summary()
+            print_bound_update(
+                optimizer,
+                title="Search Stopped",
+                status="Time limit reached",
+                previous_lb=previous_lb,
+                previous_ub=previous_ub,
+                fill="=",
+            )
+            break
+
         # terminate if no more active branches
         if not active_branches:
+            optimizer.instance_summary.termination = "optimal"
             previous_lb = optimizer.best_lb
             previous_ub = optimizer.best_ub
 
@@ -812,6 +843,7 @@ def solve_lagrangian_bnp(
             relative_gap(optimizer.best_lb, optimizer.best_ub) 
             <= optimizer.options.early_stop_threshold
         ):
+            optimizer.instance_summary.termination = "early_stop"
             previous_lb = optimizer.best_lb
             previous_ub = optimizer.best_ub
             
@@ -835,6 +867,7 @@ def solve_lagrangian_bnp(
 
         # terminate if no more active branches
         if not active_branches:
+            optimizer.instance_summary.termination = "optimal"
             previous_lb = optimizer.best_lb
             previous_ub = optimizer.best_ub
 
@@ -910,7 +943,7 @@ def solve_lagrangian_bnp(
 
         branches_to_evaluate = [left_branch, right_branch]
 
-    if optimizer.best_lb_result is None:
+    if optimizer.best_lb_result is None and optimizer.instance_summary.termination != "time_limit":
         raise RuntimeError("No primal solution has been found.")
 
 
