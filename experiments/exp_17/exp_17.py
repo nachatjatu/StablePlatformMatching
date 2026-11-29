@@ -89,6 +89,7 @@ GRIDS: dict[str, list[tuple[float, float, float]]] = {
 PAY_CHECK_KAPPA_NET = {2.0}
 
 BISECTION_TOL = 1e-10
+EPS_SNAP_TOL = 1e-9  # epsilons within this of 0 or of capacity are set exactly to the bound
 
 
 def sample_instance(
@@ -170,6 +171,12 @@ def spread_epsilons(
     a = 0.5 * (low + high)
 
     epsilons = np.clip(a + offsets, 0.0, caps)
+    # bisection leaves a ~1e-11 residue on intermediaries whose epsilon belongs at a bound;
+    # snap those to the bound. A near-zero epsilon makes eta (whose only cost is eta * eps)
+    # nearly free, so the stability LP becomes numerically unbounded in eta.
+    epsilons[epsilons < EPS_SNAP_TOL] = 0.0
+    at_cap = epsilons > caps - EPS_SNAP_TOL
+    epsilons[at_cap] = caps[at_cap]
     return {i: float(e) for i, e in zip(ids, epsilons)}, float(a)
 
 
@@ -275,6 +282,7 @@ def describe(
         "swapped_out": None if matched is None else sorted(efficient - set(matched)),
         "rel_gap": summary.rel_gap,
         "total_time": summary.total_time,
+        "lp_fallbacks": [dict(record) for record in summary.lp_fallbacks],
         "intermediaries": intermediaries,
     }
 
@@ -370,6 +378,8 @@ def main() -> None:
                 "vrp_time_limit_seconds": VRP_TIME_LIMIT_SECONDS,
                 "vrp_mip_gap": VRP_MIP_GAP,
                 "early_stop_threshold": EARLY_STOP_THRESHOLD,
+                "bisection_tol": BISECTION_TOL,
+                "eps_snap_tol": EPS_SNAP_TOL,
             },
         },
         instance={

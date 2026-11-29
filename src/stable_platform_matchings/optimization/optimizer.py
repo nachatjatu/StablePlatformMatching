@@ -112,6 +112,7 @@ class Optimizer:
         self.max_trucks = max(self.routing_cost_by_truck_count)
 
         self.route_by_farmer_ids_set = {}
+        self.lp_fallbacks: list[dict[str, object]] = []  # reset by each solve()
 
         self.time_usage = {
             "tsp": 0.0,
@@ -243,6 +244,8 @@ class Optimizer:
         )
         # shared with the solver, so VRPs solved lazily during this solve are included
         self.instance_summary.vrp_solves = self.vrp_solver.solve_log
+        self.lp_fallbacks: list[dict[str, object]] = []
+        self.instance_summary.lp_fallbacks = self.lp_fallbacks
 
         self.output.section(f"Strategy: {self.options.strategy}")
         self.output.metric("Farmers", self.n_farmers, precision=0)
@@ -708,10 +711,8 @@ class Optimizer:
 
             while True:
                 start = time.time()
-                model.optimize()
+                self._optimize_lp(model, context)
                 self.time_usage["solving"] += time.time() - start
-
-                self._require_solution(model, context)
 
                 new_rows = add_violated_stability_cuts()
                 rows_added += new_rows
@@ -1109,8 +1110,7 @@ class Optimizer:
         model.update()
 
         # optimize with a subset of columns
-        model.optimize()
-        self._require_solution(model, "Initial dual solve")
+        self._optimize_lp(model, "Initial dual solve")
 
         # column generation
         n_added_cols = 0
@@ -1168,8 +1168,7 @@ class Optimizer:
 
                     model.addConstr(constr, f"intermediary_set_constraint_{n_added_cols}")
                     n_added_cols += 1
-                    model.optimize()
-                    self._require_solution(model, "Dual column-generation solve")
+                    self._optimize_lp(model, "Dual column-generation solve")
 
                 else:
                     break
@@ -1295,8 +1294,7 @@ class Optimizer:
                         add_route(route)
 
                 for _ in range(max_rounds):
-                    model.optimize()
-                    self._require_solution(model, "Worst-case deviation solve")
+                    self._optimize_lp(model, "Worst-case deviation solve")
                     eta_value = eta[intermediary_id].X
                     added = 0
                     for k, hist_set in enumerate(hist_sets):
@@ -1802,6 +1800,45 @@ class Optimizer:
         for farmer in self.instance.farmers:
             if farmer.paved_to_mill is None or farmer.dirt_to_mill is None:
                 raise RuntimeError("Farmer distances not calculated.")
+
+    # fallback LP settings, tried in order when the default solve returns no solution.
+    # The primal LPs are always feasible (eta = 0 and large enough farmer payments
+    # satisfy every stability cut), yet Gurobi's default dual simplex occasionally
+    # misreports them as infeasible on badly scaled instances.
+    LP_FALLBACK_PARAMS: tuple[dict[str, int], ...] = (
+        {"Method": 0},                 # primal simplex
+        {"Method": 2, "Crossover": 1},  # barrier, with crossover to a basic solution
+        {"Method": 0, "Presolve": 0},  # primal simplex without presolve
+    )
+
+    def _optimize_lp(self, model: gp.Model, context: str) -> None:
+        """Optimize `model`; if it returns no solution, retry with fallback settings.
+
+        Successful default solves are untouched, so results are identical to a plain
+        `model.optimize()` whenever that succeeds. Retries are logged and counted in
+        `self.lp_fallbacks`; if every fallback also fails, raises via `_require_solution`.
+        """
+        model.optimize()
+        if model.SolCount > 0:
+            return
+
+        first_status = model.Status
+        for params in Optimizer.LP_FALLBACK_PARAMS:
+            defaults = {name: model.getParamInfo(name)[2] for name in params}
+            for name, value in params.items():
+                model.setParam(name, value)
+            model.optimize()
+            for name, value in defaults.items():
+                model.setParam(name, value)
+            if model.SolCount > 0:
+                self.lp_fallbacks.append({"context": context, "first_status": first_status, "params": params})
+                self.output.warning(
+                    f"{context}: default LP solve returned status {first_status}; "
+                    f"solved with fallback {params}."
+                )
+                return
+
+        self._require_solution(model, context)
 
     @staticmethod
     def _require_solution(model: gp.Model, context: str) -> None:

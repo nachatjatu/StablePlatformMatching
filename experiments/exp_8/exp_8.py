@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import pickle
 import platform
 import sys
@@ -16,7 +17,7 @@ import stable_platform_matchings.experiments.utils as utils
 
 
 N_RUNS = 10
-BASE_SEED = 20260924
+BASE_SEED = 20260806  # exp_1's seed: run (job, i) is the exp_1_exact instance, so B&B here reproduces its no-pay solve
 MIN_QUANTITY = 0.1
 MAX_QUANTITY = 9.0
 MAX_PERTURB = 0.5
@@ -24,7 +25,10 @@ MIN_EPSILON = 0.0
 MAX_EPSILON = 6.0
 HET_COST_MEAN = 0.0
 HET_COST_SD = 100_000.0
-VRP_TIME_LIMIT_SECONDS = 900
+VRP_MODE = "exact"
+VRP_TIME_LIMIT_SECONDS = 1800
+VRP_MIP_GAP = 1e-4  # relative gap for VRP solves; Gurobi's default MIPGap
+EARLY_STOP_THRESHOLD = 1e-4  # relative B&B gap at which solves stop; matches VRP_MIP_GAP
 
 
 def perturb_quantities(
@@ -133,8 +137,9 @@ def run_one(
     params = OptimizerParams(
         het_costs=het_costs,
         backend="gurobi",
-        vrp_mode="approximate",
+        vrp_mode=VRP_MODE,
         vrp_time_limit_seconds=VRP_TIME_LIMIT_SECONDS,
+        vrp_mip_gap=VRP_MIP_GAP,
         threads=solver_threads
     )
     optimizer = Optimizer(
@@ -148,7 +153,7 @@ def run_one(
         strategy="paper_bnb",
         structured_farmer_payments=False,
         dominance_constraints=False,
-        early_stop_threshold=1e-4,
+        early_stop_threshold=EARLY_STOP_THRESHOLD,
         hist_set_method="instance_farmers",
         pay_unmatched=False,
         seed=optimizer_seed,
@@ -161,7 +166,7 @@ def run_one(
         strategy="npm_capped",
         structured_farmer_payments=False,
         dominance_constraints=False,
-        early_stop_threshold=1e-4,
+        early_stop_threshold=EARLY_STOP_THRESHOLD,
         hist_set_method="instance_farmers",
         pay_unmatched=False,
         seed=optimizer_seed,
@@ -174,7 +179,7 @@ def run_one(
         strategy="npm_uncapped",
         structured_farmer_payments=False,
         dominance_constraints=False,
-        early_stop_threshold=1e-4,
+        early_stop_threshold=EARLY_STOP_THRESHOLD,
         hist_set_method="instance_farmers",
         pay_unmatched=False,
         seed=optimizer_seed,
@@ -232,13 +237,15 @@ def main() -> None:
         raise FileNotFoundError(f"No YAML instance files found in {instances_path}")
 
     # make results path
-    results_path = Path("results") / "exp_8" / f"job_{job_id}"
+    results_path = Path("results") / "exp_8_exact" / f"job_{job_id}"
     results_path.mkdir(parents=True, exist_ok=True)
 
     with graph_path.open("rb") as file:
         graph = pickle.load(file)
 
     solver_threads = utils.get_solver_threads()
+    environment = utils.runtime_environment()
+    print("Runtime environment:", json.dumps(environment, indent=2))
 
     experiment_metadata = {
         "experiment": "exp_8",
@@ -251,6 +258,7 @@ def main() -> None:
         ),
         "gurobipy_version": utils.package_version("gurobipy"),
         "solver_threads": solver_threads,
+        "environment": environment,
         "constants": {
             "min_quantity": MIN_QUANTITY,
             "max_quantity": MAX_QUANTITY,
@@ -259,9 +267,12 @@ def main() -> None:
             "max_epsilon": MAX_EPSILON,
             "het_cost_mean": HET_COST_MEAN,
             "het_cost_sd": HET_COST_SD,
+            "vrp_mode": VRP_MODE,
             "vrp_time_limit_seconds": (
                 VRP_TIME_LIMIT_SECONDS
             ),
+            "vrp_mip_gap": VRP_MIP_GAP,
+            "early_stop_threshold": EARLY_STOP_THRESHOLD,
         },
     }
 
