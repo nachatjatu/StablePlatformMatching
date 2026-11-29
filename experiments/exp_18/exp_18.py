@@ -60,6 +60,9 @@ EARLY_STOP_THRESHOLD = 0.0
 # dual simplex for every pricing LP: Gurobi's default may race LP algorithms across threads, and
 # the winner (hence the optimal vertex, B&B path and runtime) can depend on machine load
 LP_METHOD = 1
+# fixed Gurobi thread count for every solve: SLURM may hand a job more CPUs than requested
+# (e.g. to satisfy a memory-per-CPU cap), and timings must not depend on that
+SOLVER_THREADS = 4
 METHODS = ["efficient", "npm_uncapped", "paper_bnb"]  # heuristics first: saved even if B&B runs long
 
 RESULTS_DIR = Path("results") / "exp_18"
@@ -177,7 +180,10 @@ def main() -> None:
           f"setup {setup_wall_time:.1f} s")
 
     # ---- routing: one VRP, shared by all methods (timed separately)
-    solver_threads = utils.get_solver_threads()
+    solver_threads = SOLVER_THREADS
+    allocated_cpus = utils.get_solver_threads()  # what SLURM gave the job; recorded, not used
+    if allocated_cpus < solver_threads:
+        print(f"WARNING: {allocated_cpus} CPUs allocated but {solver_threads} solver threads requested")
     params = OptimizerParams(
         het_costs=het_costs,
         backend="gurobi",
@@ -196,6 +202,7 @@ def main() -> None:
     environment = utils.runtime_environment()
     environment["cpu_model"] = cpu_model()
     environment["dp_kernel"] = DP_KERNEL
+    environment["allocated_cpus"] = allocated_cpus
     print("Runtime environment:", json.dumps(environment, indent=2))
 
     results_path = RESULTS_DIR / f"job_{job_id}"
@@ -231,6 +238,7 @@ def main() -> None:
                 "method_time_limit_seconds": METHOD_TIME_LIMIT_SECONDS,
                 "early_stop_threshold": EARLY_STOP_THRESHOLD,
                 "lp_method": LP_METHOD,
+                "solver_threads": SOLVER_THREADS,
                 "methods": METHODS,
             },
         },
