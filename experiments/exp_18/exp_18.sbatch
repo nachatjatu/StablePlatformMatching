@@ -2,7 +2,7 @@
 #SBATCH --job-name=exp_18
 #SBATCH --array=0-89
 #SBATCH --time=18:00:00
-#SBATCH --mem=32G
+#SBATCH --mem=24G
 #SBATCH --cpus-per-task=4
 #SBATCH --output=logs/exp_18/out/%x_%A_%a.out
 #SBATCH --error=logs/exp_18/err/%x_%A_%a.err
