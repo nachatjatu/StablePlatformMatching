@@ -269,9 +269,12 @@ def main() -> None:
             "summary": summary.return_dict(),
         })
         job_payload.save(save_path)
+        profit = (
+            f"{summary.platform_solve_result.platform_profit:.0f}"
+            if summary.platform_solve_result is not None else "none (no solution within limit)"
+        )
         print(f"Saved {method} ({job_payload.n_runs}/{len(METHODS)}): {summary.termination}, "
-              f"{wall_time:.1f} s, profit {summary.platform_solve_result.platform_profit:.0f}, "
-              f"rel gap {summary.rel_gap:.2e}")
+              f"{wall_time:.1f} s, profit {profit}, rel gap {summary.rel_gap:.2e}")
 
 
 if __name__ == "__main__":

@@ -284,13 +284,17 @@ class Optimizer:
         self.instance_summary.search_wall_time = time.perf_counter() - self._search_start_wall
         self.instance_summary.search_cpu_time = time.process_time() - search_start_cpu
 
-        # raise error if optimization fails to find a solution
-        if self.best_lb_result is None or self.best_lb_set is None:
+        self.instance_summary.time_usage = dict(self.time_usage)
+
+        # raise error if optimization fails to find a solution, unless the time limit cut the
+        # search off before any incumbent was found (then the method has no solution)
+        no_incumbent = self.best_lb_result is None or self.best_lb_set is None
+        if no_incumbent and self.instance_summary.termination != "time_limit":
             raise RuntimeError(
                 "Optimization finished without finding a feasible incumbent."
             )
 
-        if self.options.stabilize_final_solution:
+        if self.options.stabilize_final_solution and not no_incumbent:
             final_set = frozenset(self.best_lb_set)
             final_branch = Branch(
                 forced_match=set(final_set),

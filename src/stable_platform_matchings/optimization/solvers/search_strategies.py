@@ -50,64 +50,99 @@ def solve_npm(
     U_0, C_0 = float("inf"), float("inf")
     optimizer.instance_summary.termination = "complete"
     for k in range(len(network_priority_order) + 1):
-        if k > 0 and optimizer.time_limit_reached():
+        if optimizer.time_limit_reached():
             optimizer.instance_summary.termination = "time_limit"
             optimizer.output.status("Time limit reached; stopping network-prioritized search.")
             break
         if k > 0:
             P = P.union({network_priority_order[k - 1]})
 
-        # get forced min. cost. matching
-        branch = Branch(
-            forced_match = P,
-            forced_unmatch = set()
-        )
-        if not optimizer.initialize_branch(branch):
-            break
-
-        # special: initialize U_0 at the root
-        if k == 0:
-            forced_ub_result = optimizer.solve_primal_for_branch(
-                branch=branch,
-                sol_type="forced_upper_bound",
-                compute_intermediary_welfare=False,
-                compute_farmer_welfare=False
-            )
-            U_0 = forced_ub_result.platform_profit
-            C_0 = branch.min_cost
-
-            optimizer.instance_summary.forced_upper_bound = U_0
-            optimizer.best_ub = U_0
-
-        # check stopping condition
-        # note that U_0 = R - C_0 - phi_free -> -phi_free = U_0 - R + C_0
-        # and thus U_k = R - C_k - phi_free = R - C_k + U_0 - R + C_0 = U_0 - (C_k - C_0).
-        U_k = U_0 - (branch.min_cost - C_0)
-
-        optimizer.output.subsection(f"Checking Upper Bound (k={k})")
-        optimizer.output.metric(f"U_{k}", U_k)
-        if not optimizer.exceeds_global_lb(U_k, optimizer.BRANCH_PRUNE_TOL):
-            optimizer.output.status(
-                "U_k cannot improve on the incumbent; stopping network-prioritized search."
-            )
-            break
-
-        # if y^k is not in pricing cache, then solve and cache value & optimizer
-        if branch.min_cost_set in pricing_cache:
-            optimizer.output.subsection(f"Solved pricing for P_{k}")
-            optimizer.output.metric("Objective", pricing_cache[branch.min_cost_set])
-            optimizer.output.collection("Minimum-cost set", sorted(branch.min_cost_set))
-            continue
-
-        # steps after the first may be abandoned mid-solve once the time limit is reached
-        optimizer.interruptible = k > 0
+        # every step may be abandoned mid-solve once the time limit is reached; if that
+        # happens before any candidate is solved, the method has no solution (censored)
+        optimizer.interruptible = True
         try:
+
+            # get forced min. cost. matching
+            branch = Branch(
+                forced_match = P,
+                forced_unmatch = set()
+            )
+            if not optimizer.initialize_branch(branch):
+                break
+
+            # special: initialize U_0 at the root
+            if k == 0:
+                forced_ub_result = optimizer.solve_primal_for_branch(
+                    branch=branch,
+                    sol_type="forced_upper_bound",
+                    compute_intermediary_welfare=False,
+                    compute_farmer_welfare=False
+                )
+                U_0 = forced_ub_result.platform_profit
+                C_0 = branch.min_cost
+
+                optimizer.instance_summary.forced_upper_bound = U_0
+                optimizer.best_ub = U_0
+
+            # check stopping condition
+            # note that U_0 = R - C_0 - phi_free -> -phi_free = U_0 - R + C_0
+            # and thus U_k = R - C_k - phi_free = R - C_k + U_0 - R + C_0 = U_0 - (C_k - C_0).
+            U_k = U_0 - (branch.min_cost - C_0)
+
+            optimizer.output.subsection(f"Checking Upper Bound (k={k})")
+            optimizer.output.metric(f"U_{k}", U_k)
+            if not optimizer.exceeds_global_lb(U_k, optimizer.BRANCH_PRUNE_TOL):
+                optimizer.output.status(
+                    "U_k cannot improve on the incumbent; stopping network-prioritized search."
+                )
+                break
+
+            # if y^k is not in pricing cache, then solve and cache value & optimizer
+            if branch.min_cost_set in pricing_cache:
+                optimizer.output.subsection(f"Solved pricing for P_{k}")
+                optimizer.output.metric("Objective", pricing_cache[branch.min_cost_set])
+                optimizer.output.collection("Minimum-cost set", sorted(branch.min_cost_set))
+                continue
+
             forced_lb_result = optimizer.solve_primal_for_branch(
                 branch=branch,
                 sol_type="forced_lower_bound",
                 compute_intermediary_welfare=False,
                 compute_farmer_welfare=False,
             )
+            branch_profit = forced_lb_result.platform_profit
+            pricing_cache[branch.min_cost_set] = branch_profit
+
+            # the k=0 candidate is the efficient-matching heuristic, i.e. Pi^eff in (25)
+            if k == 0:
+                optimizer.instance_summary.forced_lower_bound = branch_profit
+
+            optimizer.output.subsection(f"Lower Bound Candidate")
+            optimizer.output.metric("Objective", forced_lb_result.platform_profit)
+            optimizer.output.collection("Minimum-cost set", sorted(branch.min_cost_set))
+
+            # update global lower bound if forced lower bound is tighter (found a better feasible sol'n)
+            if optimizer.exceeds_global_lb(
+                forced_lb_result.platform_profit, optimizer.GLOBAL_LB_UPDATE_TOL
+            ):
+                previous_lb = optimizer.best_lb
+                previous_ub = optimizer.best_ub
+
+                optimizer.best_lb = forced_lb_result.platform_profit
+                optimizer.best_lb_set = branch.min_cost_set
+                optimizer.best_lb_result = forced_lb_result
+
+                optimizer.record_summary()
+
+                print_bound_update(
+                    optimizer,
+                    title="Global Bound Update",
+                    status="Improved the global lower bound",
+                    previous_lb=previous_lb,
+                    previous_ub=previous_ub,
+                    fill=".",
+                )
+
         except Exception as error:
             if not _is_time_limit(error):
                 raise
@@ -116,38 +151,6 @@ def solve_npm(
             break
         finally:
             optimizer.interruptible = False
-        branch_profit = forced_lb_result.platform_profit
-        pricing_cache[branch.min_cost_set] = branch_profit
-
-        # the k=0 candidate is the efficient-matching heuristic, i.e. Pi^eff in (25)
-        if k == 0:
-            optimizer.instance_summary.forced_lower_bound = branch_profit
-
-        optimizer.output.subsection(f"Lower Bound Candidate")
-        optimizer.output.metric("Objective", forced_lb_result.platform_profit)
-        optimizer.output.collection("Minimum-cost set", sorted(branch.min_cost_set))
-
-        # update global lower bound if forced lower bound is tighter (found a better feasible sol'n)
-        if optimizer.exceeds_global_lb(
-            forced_lb_result.platform_profit, optimizer.GLOBAL_LB_UPDATE_TOL
-        ):
-            previous_lb = optimizer.best_lb
-            previous_ub = optimizer.best_ub
-
-            optimizer.best_lb = forced_lb_result.platform_profit
-            optimizer.best_lb_set = branch.min_cost_set
-            optimizer.best_lb_result = forced_lb_result
-
-            optimizer.record_summary()
-
-            print_bound_update(
-                optimizer,
-                title="Global Bound Update",
-                status="Improved the global lower bound",
-                previous_lb=previous_lb,
-                previous_ub=previous_ub,
-                fill=".",
-            )
 
     previous_lb = optimizer.best_lb
     previous_ub = optimizer.best_ub
@@ -167,18 +170,30 @@ def solve_npm(
 def solve_efficient(optimizer: OptimizerProtocol) -> None:
     """
     The efficient-matching heuristic (§4.3): fix the matching to a minimum-cost matching and
-    optimize payments for it. One primal solve; reports no upper bound of its own.
+    optimize payments for it. One primal solve; reports no upper bound of its own. Stops with
+    no solution if the solve does not finish within the time limit.
     """
     root_branch = Branch(optimizer.root_forced_match, optimizer.root_forced_unmatch)
     if not optimizer.initialize_branch(root_branch):
         raise RuntimeError("The root branch is infeasible.")
 
-    result = optimizer.solve_primal_for_branch(
-        branch=root_branch,
-        sol_type="forced_lower_bound",
-        compute_farmer_welfare=False,
-        compute_intermediary_welfare=False,
-    )
+    optimizer.interruptible = True
+    try:
+        result = optimizer.solve_primal_for_branch(
+            branch=root_branch,
+            sol_type="forced_lower_bound",
+            compute_farmer_welfare=False,
+            compute_intermediary_welfare=False,
+        )
+    except Exception as error:
+        if not _is_time_limit(error):
+            raise
+        # a heuristic that cannot finish its single solve has no solution (censored)
+        optimizer.instance_summary.termination = "time_limit"
+        optimizer.output.status("Time limit reached before the efficient matching was priced.")
+        return
+    finally:
+        optimizer.interruptible = False
     optimizer.instance_summary.forced_lower_bound = result.platform_profit
     optimizer.instance_summary.efficient_set = sorted(root_branch.min_cost_set)
     optimizer.instance_summary.efficient_cost = root_branch.min_cost
@@ -370,13 +385,13 @@ def solve_paper_bnb(
         for branch in branches_to_evaluate:
             # the root is always evaluated, so a timed-out search still has an incumbent.
             # best_ub stays valid: it was last set while the branched parent was active.
-            is_root = branch is root_branch and not active_branches
-            if not is_root and optimizer.time_limit_reached():
+            if optimizer.time_limit_reached():
                 timed_out = True
                 break
-            # nodes after the root may be abandoned mid-solve: the node is discarded, and the
-            # incumbent, the cuts added so far and best_ub all remain valid
-            optimizer.interruptible = not is_root
+            # any node may be abandoned mid-solve: the node is discarded, and the incumbent,
+            # the cuts added so far and best_ub all remain valid. If the root itself is
+            # abandoned there is no incumbent and the method has no solution (censored).
+            optimizer.interruptible = True
             try:
                 branch_solution = solve_branch_paper_bnb(
                     optimizer=optimizer,
@@ -546,7 +561,7 @@ def solve_paper_bnb(
 
         branches_to_evaluate = [left_branch, right_branch]
 
-    if optimizer.best_lb_result is None:
+    if optimizer.best_lb_result is None and optimizer.instance_summary.termination != "time_limit":
         raise RuntimeError("No primal solution has been found.")
 
 

@@ -229,6 +229,8 @@ class InstanceSummary:
     # wall-clock and process CPU seconds of the search alone (excludes final stabilization)
     search_wall_time: float | None = None
     search_cpu_time: float | None = None
+    # seconds spent in parts of the search: "solving" (LPs), "tsp" (deviation DP), "callback", ...
+    time_usage: dict = field(default_factory=dict)
 
     def return_dict(self) -> dict[str, object]:
         return {
@@ -271,4 +273,5 @@ class InstanceSummary:
             "termination": self.termination,
             "search_wall_time": self.search_wall_time,
             "search_cpu_time": self.search_cpu_time,
+            "time_usage": dict(self.time_usage),
         }
