@@ -223,6 +223,13 @@ class InstanceSummary:
     # LP solves that needed a fallback method after the default solve returned no solution
     lp_fallbacks: list = field(default_factory=list)
 
+    # how the search ended: "optimal" (proven), "early_stop" (gap below threshold),
+    # "time_limit" (SolverOptions.time_limit_seconds reached), "complete" (heuristic finished)
+    termination: str | None = None
+    # wall-clock and process CPU seconds of the search alone (excludes final stabilization)
+    search_wall_time: float | None = None
+    search_cpu_time: float | None = None
+
     def return_dict(self) -> dict[str, object]:
         return {
             "instance_snapshot": self.instance_snapshot,
@@ -261,4 +268,7 @@ class InstanceSummary:
             "efficient_cost": self.efficient_cost,
             "vrp_solves": [dict(record) for record in self.vrp_solves],
             "lp_fallbacks": [dict(record) for record in self.lp_fallbacks],
+            "termination": self.termination,
+            "search_wall_time": self.search_wall_time,
+            "search_cpu_time": self.search_cpu_time,
         }

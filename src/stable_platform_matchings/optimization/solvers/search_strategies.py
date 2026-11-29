@@ -6,6 +6,12 @@ from ...reporting.containers import BranchSolution
 from ..branch import Branch
 from .optimizer_protocol import OptimizerProtocol
 
+
+def _is_time_limit(error: BaseException) -> bool:
+    """SearchTimeLimit is matched by name to avoid a circular import with optimizer.py."""
+    return type(error).__name__ == "SearchTimeLimit"
+
+
 def solve_npm(
     optimizer: OptimizerProtocol,
     capped
@@ -42,7 +48,12 @@ def solve_npm(
     P = set()
     pricing_cache = {}
     U_0, C_0 = float("inf"), float("inf")
+    optimizer.instance_summary.termination = "complete"
     for k in range(len(network_priority_order) + 1):
+        if k > 0 and optimizer.time_limit_reached():
+            optimizer.instance_summary.termination = "time_limit"
+            optimizer.output.status("Time limit reached; stopping network-prioritized search.")
+            break
         if k > 0:
             P = P.union({network_priority_order[k - 1]})
 
@@ -88,12 +99,23 @@ def solve_npm(
             optimizer.output.collection("Minimum-cost set", sorted(branch.min_cost_set))
             continue
 
-        forced_lb_result = optimizer.solve_primal_for_branch(
-            branch=branch,
-            sol_type="forced_lower_bound",
-            compute_intermediary_welfare=False,
-            compute_farmer_welfare=False,
-        )
+        # steps after the first may be abandoned mid-solve once the time limit is reached
+        optimizer.interruptible = k > 0
+        try:
+            forced_lb_result = optimizer.solve_primal_for_branch(
+                branch=branch,
+                sol_type="forced_lower_bound",
+                compute_intermediary_welfare=False,
+                compute_farmer_welfare=False,
+            )
+        except Exception as error:
+            if not _is_time_limit(error):
+                raise
+            optimizer.instance_summary.termination = "time_limit"
+            optimizer.output.status("Time limit reached mid-step; stopping network-prioritized search.")
+            break
+        finally:
+            optimizer.interruptible = False
         branch_profit = forced_lb_result.platform_profit
         pricing_cache[branch.min_cost_set] = branch_profit
 
@@ -140,6 +162,36 @@ def solve_npm(
         previous_ub=previous_ub,
         fill="=",
     )
+
+
+def solve_efficient(optimizer: OptimizerProtocol) -> None:
+    """
+    The efficient-matching heuristic (§4.3): fix the matching to a minimum-cost matching and
+    optimize payments for it. One primal solve; reports no upper bound of its own.
+    """
+    root_branch = Branch(optimizer.root_forced_match, optimizer.root_forced_unmatch)
+    if not optimizer.initialize_branch(root_branch):
+        raise RuntimeError("The root branch is infeasible.")
+
+    result = optimizer.solve_primal_for_branch(
+        branch=root_branch,
+        sol_type="forced_lower_bound",
+        compute_farmer_welfare=False,
+        compute_intermediary_welfare=False,
+    )
+    optimizer.instance_summary.forced_lower_bound = result.platform_profit
+    optimizer.instance_summary.efficient_set = sorted(root_branch.min_cost_set)
+    optimizer.instance_summary.efficient_cost = root_branch.min_cost
+
+    optimizer.best_lb = result.platform_profit
+    optimizer.best_lb_set = root_branch.min_cost_set
+    optimizer.best_lb_result = result
+    optimizer.instance_summary.termination = "complete"
+    optimizer.record_summary()
+
+    optimizer.output.subsection("Efficient-Matching Heuristic")
+    optimizer.output.metric("Objective", result.platform_profit)
+    optimizer.output.collection("Minimum-cost set", sorted(root_branch.min_cost_set))
 
 
 # 2^20 candidate sets is already ~1M pricing solves; beyond this enumeration is hopeless
@@ -314,20 +366,54 @@ def solve_paper_bnb(
 
     while True:
         # solve each branch to be evaluated; add to active queue as needed
+        timed_out = False
         for branch in branches_to_evaluate:
-            branch_solution = solve_branch_paper_bnb(
-                optimizer=optimizer, 
-                branch=branch, 
-                max_violation_branching=max_violation_branching, 
-            )
+            # the root is always evaluated, so a timed-out search still has an incumbent.
+            # best_ub stays valid: it was last set while the branched parent was active.
+            is_root = branch is root_branch and not active_branches
+            if not is_root and optimizer.time_limit_reached():
+                timed_out = True
+                break
+            # nodes after the root may be abandoned mid-solve: the node is discarded, and the
+            # incumbent, the cuts added so far and best_ub all remain valid
+            optimizer.interruptible = not is_root
+            try:
+                branch_solution = solve_branch_paper_bnb(
+                    optimizer=optimizer,
+                    branch=branch,
+                    max_violation_branching=max_violation_branching,
+                )
+            except Exception as error:
+                if not _is_time_limit(error):
+                    raise
+                timed_out = True
+                break
+            finally:
+                optimizer.interruptible = False
             if branch_solution.status in ["stop", "infeasible"]:
                 continue
             elif branch_solution.status in ["active"]:
                 active_branches.append(branch_solution)
 
+        if timed_out:
+            optimizer.instance_summary.termination = "time_limit"
+            previous_lb = optimizer.best_lb
+            previous_ub = optimizer.best_ub
+            optimizer.record_summary()
+            print_bound_update(
+                optimizer,
+                title="Search Stopped",
+                status="Time limit reached",
+                previous_lb=previous_lb,
+                previous_ub=previous_ub,
+                fill="=",
+            )
+            break
+
         # terminate if no more active branches; every remaining node has been resolved
         # (pruned or closed with no candidate left), so the incumbent is proven optimal
         if not active_branches:
+            optimizer.instance_summary.termination = "optimal"
             previous_lb = optimizer.best_lb
             previous_ub = optimizer.best_ub
 
@@ -356,6 +442,7 @@ def solve_paper_bnb(
             relative_gap(optimizer.best_lb, optimizer.best_ub)
             <= optimizer.options.early_stop_threshold
         ):
+            optimizer.instance_summary.termination = "early_stop"
             previous_lb = optimizer.best_lb
             previous_ub = optimizer.best_ub
 
@@ -380,6 +467,7 @@ def solve_paper_bnb(
         # terminate if no more active branches; every remaining node has been resolved
         # (pruned or closed with no candidate left), so the incumbent is proven optimal
         if not active_branches:
+            optimizer.instance_summary.termination = "optimal"
             previous_lb = optimizer.best_lb
             previous_ub = optimizer.best_ub
 

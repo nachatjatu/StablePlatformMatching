@@ -10,11 +10,11 @@ Backend = Literal["gurobi"]
 VRPMode = Literal["exact", "approximate"]
 SolverStrategy = Literal[
     "paper_bnb", "paper_bnb_random", "lagrangian_bnp",
-    "npm_capped", "npm_uncapped", "enumeration"
+    "npm_capped", "npm_uncapped", "enumeration", "efficient"
 ]
 SOLVER_STRATEGIES = frozenset({
     "paper_bnb", "paper_bnb_random", "lagrangian_bnp",
-    "npm_capped", "npm_uncapped", "enumeration"
+    "npm_capped", "npm_uncapped", "enumeration", "efficient"
 })
 
 # deprecated strategy names, kept so that older scripts keep running
@@ -148,6 +148,9 @@ class SolverOptions:
     hist_set_method: str = "instance_farmers"
     pay_unmatched: bool = False
     stabilize_final_solution: bool = True
+    # wall-clock limit (seconds) on the search; on reaching it, the search stops and keeps its
+    # incumbent and best upper bound (InstanceSummary.termination = "time_limit")
+    time_limit_seconds: float = float("inf")
     # intermediaries whose worst-case deviation route mix (the duals of their stability
     # cuts) is recorded on each primary result; empty records nothing
     record_deviation_routes: tuple[str, ...] = ()
@@ -175,6 +178,13 @@ class SolverOptions:
 
         if self.strategy not in SOLVER_STRATEGIES:
             raise ValueError(f"Unsupported strategy: {self.strategy}")
+
+        if (
+            not isinstance(self.time_limit_seconds, Real)
+            or isinstance(self.time_limit_seconds, bool)
+            or not self.time_limit_seconds > 0
+        ):
+            raise ValueError(f"time_limit_seconds must be a positive number, got {self.time_limit_seconds!r}")
 
         for name in (
             "structured_farmer_payments",
