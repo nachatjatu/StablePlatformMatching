@@ -23,11 +23,15 @@ from .options import OptimizerParams, SolverOptions, validate_epsilons
 from .solvers.dynamic_solvers import DynamicTSPSolver
 from .solvers.lp_solvers import GurobiVRPSolver
 from .solvers.search_strategies import (
-    solve_enumeration, solve_lagrangian_bnp, solve_npm, solve_paper_bnb
+    solve_efficient, solve_enumeration, solve_lagrangian_bnp, solve_npm, solve_paper_bnb
 )
 
 IntermediaryId = str
 FarmerId = str
+
+
+class SearchTimeLimit(Exception):
+    """Raised inside an interruptible primal solve once the search time limit is reached."""
 IntermediarySelection = frozenset[IntermediaryId]
 RouteKey = frozenset[FarmerId]
 
@@ -144,6 +148,9 @@ class Optimizer:
         self.total_oracle_calls = 0
         self.oracle_calls = []
 
+        # set by search strategies around node solves that may be abandoned on timeout
+        self.interruptible = False
+
     def solve(
         self,
         options: SolverOptions,
@@ -251,6 +258,11 @@ class Optimizer:
         self.output.metric("Farmers", self.n_farmers, precision=0)
         self.output.metric("Intermediaries", self.n_intermediaries, precision=0)
 
+        # search clock: time_limit_reached() and the search_* times measure from here
+        self.interruptible = False
+        self._search_start_wall = time.perf_counter()
+        search_start_cpu = time.process_time()
+
         # solve using specified search strategy
         if self.options.strategy == "lagrangian_bnp":
             solve_lagrangian_bnp(self)
@@ -264,8 +276,13 @@ class Optimizer:
             solve_npm(self, capped=False)
         elif self.options.strategy == "enumeration":
             solve_enumeration(self)
+        elif self.options.strategy == "efficient":
+            solve_efficient(self)
         else:
             raise ValueError("Unknown search strategy - check if supported!")
+
+        self.instance_summary.search_wall_time = time.perf_counter() - self._search_start_wall
+        self.instance_summary.search_cpu_time = time.process_time() - search_start_cpu
 
         # raise error if optimization fails to find a solution
         if self.best_lb_result is None or self.best_lb_set is None:
@@ -710,6 +727,8 @@ class Optimizer:
             rows_added = 0
 
             while True:
+                if self.interruptible and self.time_limit_reached():
+                    raise SearchTimeLimit(context)
                 start = time.time()
                 self._optimize_lp(model, context)
                 self.time_usage["solving"] += time.time() - start
@@ -1334,6 +1353,10 @@ class Optimizer:
                 del self.active_hist_sets
             else:
                 self.active_hist_sets = previous_hist_sets
+
+    def time_limit_reached(self) -> bool:
+        """True once the current search has run for SolverOptions.time_limit_seconds."""
+        return time.perf_counter() - self._search_start_wall >= self.options.time_limit_seconds
 
     def record_summary(self) -> None:
         elapsed = time.time() - self.instance_summary.start_time

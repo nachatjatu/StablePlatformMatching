@@ -38,6 +38,7 @@ class OptimizerProtocol(Protocol):
 
 
     rng: np.random.Generator | None
+    interruptible: bool
 
     INT_TOL = 1e-9
     BRANCH_PRUNE_TOL = 1.0
@@ -64,4 +65,6 @@ class OptimizerProtocol(Protocol):
     def exceeds_global_lb(self, value: float, tolerance: float) -> bool: ...
 
     def record_summary(self) -> None: ...
+
+    def time_limit_reached(self) -> bool: ...
 
