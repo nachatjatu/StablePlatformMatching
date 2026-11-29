@@ -6,6 +6,43 @@ import numpy.typing as npt
 from ...domain.instance import Instance
 from ...domain.route import Route
 
+try:  # optional: compiles the DP merge loop; without it the numpy path is used (same results)
+    from numba import njit
+except ImportError:  # pragma: no cover
+    njit = None
+
+
+def _dp_merges_python(best, plan_child, plan_parent, plan_cost, nonempty, choices, merged):
+    """Max-plus merges of the tree DP, in place. Reference loop for the compiled kernel."""
+    q1 = best.shape[1]
+    tmp = np.empty(q1)
+    for m in range(plan_child.shape[0]):
+        child, parent, cost = plan_child[m], plan_parent[m], plan_cost[m]
+        if not nonempty[child]:
+            merged[m] = False  # merging an empty subtree leaves the parent unchanged
+            continue
+        merged[m] = True
+        for q in range(q1):
+            best_value, best_i = -np.inf, 0
+            for i in range(q + 1):
+                child_value = best[child, i] if i == 0 else best[child, i] - cost
+                value = child_value + best[parent, q - i]
+                if value > best_value:  # first maximum: smallest child quantity, as np.argmax
+                    best_value, best_i = value, i
+            tmp[q] = best_value
+            choices[m, q] = best_i
+        tmp[0] = 0.0
+        for q in range(q1):
+            best[parent, q] = tmp[q]
+        nonempty[parent] = True
+
+
+# cache=False: compiling takes well under a second, and an on-disk cache shared by many
+# concurrent cluster jobs can race
+_dp_merges_compiled = njit(cache=False)(_dp_merges_python) if njit is not None else None
+# recorded by experiments for provenance: which implementation runs the DP merges
+DP_KERNEL = "numba" if _dp_merges_compiled is not None else "numpy"
+
 
 class PrizeMatrix:
     """
@@ -242,11 +279,160 @@ class PrizeMatrix:
         self.farmer_used[merged_idx] = merged_farmers
 
     def solve(
+        self,
+        prizes_by_farmer_idx: list[float],
+        threshold: float,
+    ) -> tuple[list[float], list[npt.NDArray[np.intp]]]:
+        """
+        Evaluate the prize matrix and return top routes exceeding threshold.
+
+        Same results as `solve_reference` (identical values, farmer sets and tie-breaking), but
+        it stores one back-pointer per (merge, quantity) instead of a farmer bitset per (node,
+        quantity), vectorizes each merge as a max-plus convolution, and skips merges of subtrees
+        that contain no reachable farmer. Farmer sets are rebuilt only for returned candidates.
+
+        Args:
+            prizes_by_farmer_idx (list[float]): prize of each farmer, by farmer index.
+            threshold (float): minimum objective value to consider.
+
+        Raises:
+            ValueError: if the length of `prizes` does not match the number of farmers.
+
+        Returns:
+            list[float]: route objectives sorted in descending order that exceed `threshold`.
+            list[npt.NDArray[np.intp]]: corresponding sorted farmer indices.
+        """
+        if len(prizes_by_farmer_idx) != self.n_farmers:
+            raise ValueError(
+                f"Prizes length mismatch: {len(prizes_by_farmer_idx)} != {self.n_farmers}"
+            )
+
+        q1 = self.q_max + 1
+        if not hasattr(self, "_merge_plan"):
+            self._init_fast_tables()
+
+        # seed: each farmer node holds its farmer's prize at its quantity
+        best = np.full((self.best_prizes.shape[0], q1), -np.inf)
+        best[:, 0] = 0.0
+        best[self._farmer_nodes, self._farmer_quantities] = prizes_by_farmer_idx
+        nonempty = self._has_farmer.copy()  # node's subtree holds at least one farmer
+
+        choices: list[npt.NDArray[np.intp] | None] = []
+        if _dp_merges_compiled is not None:
+            n_merges = len(self._merge_plan)
+            choice_table = np.zeros((n_merges, q1), dtype=np.int64)
+            did_merge = np.zeros(n_merges, dtype=np.bool_)
+            _dp_merges_compiled(
+                best, self._plan_child, self._plan_parent, self._plan_cost,
+                nonempty, choice_table, did_merge,
+            )
+            choices = [choice_table[m] if did_merge[m] else None for m in range(n_merges)]
+        idx_child, idx_parent, valid = self._conv_child, self._conv_parent, self._conv_valid
+        for child_idx, parent_idx, cost in (
+            self._merge_plan if _dp_merges_compiled is None else ()
+        ):
+            if not nonempty[child_idx]:
+                choices.append(None)  # merging an empty subtree leaves the parent unchanged
+                continue
+            child_adj = best[child_idx].copy()
+            child_adj[1:] -= cost
+            candidates = child_adj[idx_child] + best[parent_idx][idx_parent]
+            candidates[~valid] = -np.inf
+            choice = np.argmax(candidates, axis=1)  # first maximum: smallest child quantity
+            merged = candidates[self._rows, choice]
+            merged[0] = 0.0
+            # quantities with no feasible combination keep -inf (and choice is irrelevant)
+            best[parent_idx] = merged
+            choices.append(choice)
+            nonempty[parent_idx] = True
+
+        root = self.root_node_idx
+        quantities = [
+            quantity for quantity in range(1, q1) if best[root, quantity] > threshold
+        ]
+        if not quantities:
+            return [], []
+
+        # top candidates by prize; stable sort keeps quantity order among ties, as before
+        candidates_q = sorted(quantities, key=lambda q: best[root, q], reverse=True)[
+            : self.CANDIDATE_POOL_SIZE
+        ]
+        prizes_out, farmer_sets = [], []
+        for quantity in candidates_q:
+            farmer_sets.append(self._backtrack(quantity, choices))
+            prizes_out.append(best[root, quantity])
+        return prizes_out, farmer_sets
+
+    def _init_fast_tables(self) -> None:
+        """Precompute the merge order and the index tables of the max-plus convolution."""
+        q1 = self.q_max + 1
+        self._merge_plan = [
+            (
+                child_idx,
+                self.parent_idx_by_child_idx[child_idx],
+                float(
+                    self.edge_costs[child_idx, self.parent_idx_by_child_idx[child_idx]]
+                    + self.edge_costs[self.parent_idx_by_child_idx[child_idx], child_idx]
+                ),
+            )
+            for child_idx in self.ordering
+            if child_idx != self.root_node_idx
+        ]
+        self._plan_child = np.array([m[0] for m in self._merge_plan], dtype=np.int64)
+        self._plan_parent = np.array([m[1] for m in self._merge_plan], dtype=np.int64)
+        self._plan_cost = np.array([m[2] for m in self._merge_plan], dtype=np.float64)
+        # candidates[q, i] = child[i] + parent[q - i] for i <= q
+        merged_q, child_q = np.meshgrid(np.arange(q1), np.arange(q1), indexing="ij")
+        self._conv_valid = child_q <= merged_q
+        self._conv_child = child_q
+        self._conv_parent = np.where(self._conv_valid, merged_q - child_q, 0)
+        self._rows = np.arange(q1)
+
+        n_nodes = self.best_prizes.shape[0]
+        self._farmer_nodes = np.array(
+            [self.farmer_idx_to_node_idx[f] for f in range(self.n_farmers)], dtype=np.intp
+        )
+        self._farmer_quantities = np.array(self.quantity_by_farmer_idx, dtype=np.intp)
+        self._has_farmer = np.zeros(n_nodes, dtype=bool)
+        self._has_farmer[self._farmer_nodes] = True
+        self._farmer_at_node = np.full(n_nodes, -1, dtype=np.intp)
+        self._farmer_at_node[self._farmer_nodes] = np.arange(self.n_farmers)
+
+    def _backtrack(
+        self, quantity: int, choices: list[npt.NDArray[np.intp] | None]
+    ) -> npt.NDArray[np.intp]:
+        """Rebuild the farmer set behind the root's state at `quantity` from the back-pointers."""
+        load = {self.root_node_idx: quantity}
+        for (child_idx, parent_idx, _), choice in zip(
+            reversed(self._merge_plan), reversed(choices), strict=True
+        ):
+            if choice is None:
+                continue
+            parent_q = load.get(parent_idx, 0)
+            if parent_q == 0:
+                continue
+            child_q = int(choice[parent_q])
+            if child_q > 0:
+                load[child_idx] = child_q
+                load[parent_idx] = parent_q - child_q
+        farmers = []
+        for node_idx, node_q in load.items():
+            if node_q == 0:
+                continue
+            farmer_idx = self._farmer_at_node[node_idx]
+            if farmer_idx < 0 or self.quantity_by_farmer_idx[farmer_idx] != node_q:
+                raise RuntimeError("DP back-pointers are inconsistent.")
+            farmers.append(farmer_idx)
+        return np.array(sorted(farmers), dtype=np.intp)
+
+    def solve_reference(
         self, 
         prizes_by_farmer_idx: list[float], 
         threshold: float
     ) -> tuple[list[float], list[npt.NDArray[np.intp]]]:
         """
+        Original implementation of `solve`, kept for verification.
+
         Evaluate the prize matrix and return top routes exceeding threshold.
         **Assumes that each farmer in the instance has an associated prize**.
         Returns [], [] if no valid routes exceed threshold.
@@ -316,6 +502,8 @@ class DynamicTSPSolver:
     """
 
     MULTIPLIER = 10
+    # routes kept for reuse across DP calls; clearing the cache only costs recomputation
+    ROUTE_CACHE_MAX = 200_000
     OBJ_TOL = 1e-4
     ABS_TOL = 1e-9
     REL_TOL = 0.0
@@ -331,6 +519,9 @@ class DynamicTSPSolver:
 
         self.instance = instance
         self.prize_matrix = self._init_prize_matrix()
+        # routes depend only on the farmer set (fixed instance), so candidates repeated across
+        # DP calls reuse the same Route
+        self._route_cache: dict[frozenset[str], Route] = {}
 
     def _init_prize_matrix(self) -> PrizeMatrix:
         """
@@ -463,7 +654,13 @@ class DynamicTSPSolver:
             if not selected_farmers:
                 raise ValueError("No farmers selected.")
 
-            route = self.instance.calculate_tree_path(selected_farmers)
+            route_key = frozenset(selected_farmers)
+            route = self._route_cache.get(route_key)
+            if route is None:
+                route = self.instance.calculate_tree_path(selected_farmers)
+                if len(self._route_cache) >= DynamicTSPSolver.ROUTE_CACHE_MAX:
+                    self._route_cache.clear()
+                self._route_cache[route_key] = route
 
             # skip infeasible DP candidates, but keep searching through the larger pool
             if not route.is_feasible:

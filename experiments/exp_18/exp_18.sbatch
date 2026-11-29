@@ -36,6 +36,8 @@ export NUMEXPR_NUM_THREADS=$SLURM_CPUS_PER_TASK
 # Optional but useful for your own code
 export GUROBI_THREADS=$SLURM_CPUS_PER_TASK
 export PYTHONUNBUFFERED=1
+# fixed string hashing: set/dict iteration order (and so LP row order) repeats across runs
+export PYTHONHASHSEED=0
 
 # Run experiment for this array index
 python3 experiments/exp_18/exp_18.py $SLURM_ARRAY_TASK_ID
