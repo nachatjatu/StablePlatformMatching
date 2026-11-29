@@ -4,8 +4,8 @@
 #SBATCH --time=03:00:00
 #SBATCH --mem=16G
 #SBATCH --cpus-per-task=4
-#SBATCH --output=logs/exp_2/out/%x_%A_%a.out
-#SBATCH --error=logs/exp_2/err/%x_%A_%a.err
+#SBATCH --output=logs/exp_2_sweep/out/%x_%A_%a.out
+#SBATCH --error=logs/exp_2_sweep/err/%x_%A_%a.err
 
 # Load required modules
 ml gurobi/11.0.2
