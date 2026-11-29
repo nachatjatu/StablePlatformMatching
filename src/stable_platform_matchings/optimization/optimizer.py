@@ -444,6 +444,8 @@ class Optimizer:
         model = gp.Model("Primal")
         model.setParam("OutputFlag", 0)
         model.setParam("Threads", self.params.threads)
+        if self.params.lp_method is not None:
+            model.setParam("Method", self.params.lp_method)
 
         # create payment variables for each farmer and intermediary
         farmer_payment_vars = model.addVars(
@@ -906,6 +908,8 @@ class Optimizer:
         model = gp.Model("Dual")
         model.setParam("OutputFlag", 0)
         model.setParam("Threads", self.params.threads)
+        if self.params.lp_method is not None:
+            model.setParam("Method", self.params.lp_method)
 
         # create dual variables
         # dual variable corresponding to route-based stability cuts
@@ -1257,6 +1261,8 @@ class Optimizer:
 
             with gp.Env(params={"OutputFlag": 0}) as env, gp.Model(env=env) as model:
                 model.setParam("Threads", self.params.threads)
+                if self.params.lp_method is not None:
+                    model.setParam("Method", self.params.lp_method)
                 fixed = [farmer_payments[farmer_id] for farmer_id in self.farmer_ids]
                 # fix farmer payments
                 farmer_payment_vars = model.addVars(self.farmer_ids, lb=fixed, ub=fixed)
@@ -1451,17 +1457,21 @@ class Optimizer:
             dict[tuple[str, int], gp.Constr]: the cut added for each (intermediary, hist_set_index).
         """
         cuts = {}
+        # the route's payment terms are the same for every intermediary: build them once
+        # (same terms, same order as building them per cut)
+        farmer_id_set = self.__dict__.get("_farmer_id_set")
+        if farmer_id_set is None:
+            farmer_id_set = self._farmer_id_set = frozenset(self.farmer_ids)
+        route_payment_vars = [
+            farmer_payment_vars[farmer.id] for farmer in route.farmers if farmer.id in farmer_id_set
+        ]
         for intermediary in self.instance.intermediaries:
             # add stability cuts for each historical set to prevent deviations
             for hist_set_idx, hist_set in enumerate(self.active_hist_sets[intermediary.id]):
                 total_quantity_outside_hist_set = sum(
                     farmer.quantity for farmer in route.farmers if farmer.id not in hist_set
                 )
-                route_farmer_payments = gp.quicksum(
-                    farmer_payment_vars[farmer.id]
-                    for farmer in route.farmers
-                    if farmer.id in self.farmer_ids
-                )
+                route_farmer_payments = gp.quicksum(route_payment_vars)
                 # see model for stability cut definition
                 cut_lhs = (
                     route.value

@@ -245,6 +245,7 @@ class InstanceSummary:
                 ),
                 "vrp_mip_gap": self.params.vrp_mip_gap,
                 "threads": self.params.threads,
+                "lp_method": self.params.lp_method,
             },
             "strategy": self.strategy,
             "platform_solve_result": (

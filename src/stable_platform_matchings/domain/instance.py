@@ -342,6 +342,21 @@ class Instance:
 
         return Route(tour, self)
 
+    def tree_distance(self, source, target) -> float:
+        """
+        Weighted shortest-path length on the tree, memoized per (source, target).
+
+        Same call as before (`nx.shortest_path_length` in that direction), so the values are
+        bit-identical; the cache is cleared whenever the tree changes.
+        """
+        cache = self.__dict__.setdefault("_tree_distance_cache", {})
+        key = (source, target)
+        if key not in cache:
+            cache[key] = nx.shortest_path_length(
+                self.tree, source=source, target=target, weight="weight"
+            )
+        return cache[key]
+
     def set_graph(self, graph: RoadGraph) -> None:
         """
         Attach a road graph and precompute tree and distance data in-place.
@@ -352,6 +367,7 @@ class Instance:
 
         self.graph = graph
         self._precompute_mappings()
+        self._tree_distance_cache = {}
         self.tree, list_root_edges = self.graph.build_tree(
             list(self.entity_id_to_graph_node.keys()),
             list(self.entity_id_to_graph_node.values()),
@@ -498,6 +514,7 @@ class Instance:
             data = pickle.load(f)
 
         self.graph = data["graph"]
+        self._tree_distance_cache = {}
         self.tree = data["tree"]
         self.root_edges = data["root_edges"]
         self.tree_edges = data["tree_edges"]

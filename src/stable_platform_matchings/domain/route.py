@@ -71,12 +71,7 @@ class Route:
         )
         for node_idx in range(len(graph_nodes) - 1):
             cost += (
-                nx.shortest_path_length(
-                    self.instance.tree,
-                    source=graph_nodes[node_idx],
-                    target=graph_nodes[node_idx + 1],
-                    weight="weight",
-                )
+                self.instance.tree_distance(graph_nodes[node_idx], graph_nodes[node_idx + 1])
                 * self.instance.truck_cost_per_m
             )
 

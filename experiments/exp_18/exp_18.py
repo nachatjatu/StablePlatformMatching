@@ -34,6 +34,7 @@ from stable_platform_matchings.optimization.options import OptimizerParams, Solv
 from stable_platform_matchings.domain.instance import Instance
 from stable_platform_matchings.graphs.road_graphs import RoadGraph
 import stable_platform_matchings.experiments.utils as utils
+from stable_platform_matchings.optimization.solvers.dynamic_solvers import DP_KERNEL
 
 BASE_SEED = 20261129
 K_LEVELS = [1, 2, 4, 6, 8, 10, 14]  # number of merged days
@@ -56,6 +57,9 @@ METHOD_TIME_LIMIT_SECONDS = 4 * 3600
 # 0 = run B&B to proven optimality. A relative threshold (exp_1 uses 1e-4) divides by the profit,
 # which the shared routing cost shifts, so B&B time would depend on VRP quality; pruning is absolute.
 EARLY_STOP_THRESHOLD = 0.0
+# dual simplex for every pricing LP: Gurobi's default may race LP algorithms across threads, and
+# the winner (hence the optimal vertex, B&B path and runtime) can depend on machine load
+LP_METHOD = 1
 METHODS = ["efficient", "npm_uncapped", "paper_bnb"]  # heuristics first: saved even if B&B runs long
 
 RESULTS_DIR = Path("results") / "exp_18"
@@ -181,6 +185,7 @@ def main() -> None:
         vrp_time_limit_seconds=VRP_TIME_LIMIT_SECONDS,
         vrp_mip_gap=VRP_MIP_GAP,
         threads=solver_threads,
+        lp_method=LP_METHOD,
     )
     t0, c0 = time.perf_counter(), time.process_time()
     optimizer = Optimizer(instance=instance, params=params)
@@ -190,6 +195,7 @@ def main() -> None:
 
     environment = utils.runtime_environment()
     environment["cpu_model"] = cpu_model()
+    environment["dp_kernel"] = DP_KERNEL
     print("Runtime environment:", json.dumps(environment, indent=2))
 
     results_path = RESULTS_DIR / f"job_{job_id}"
@@ -224,6 +230,7 @@ def main() -> None:
                 "vrp_mip_gap": VRP_MIP_GAP,
                 "method_time_limit_seconds": METHOD_TIME_LIMIT_SECONDS,
                 "early_stop_threshold": EARLY_STOP_THRESHOLD,
+                "lp_method": LP_METHOD,
                 "methods": METHODS,
             },
         },

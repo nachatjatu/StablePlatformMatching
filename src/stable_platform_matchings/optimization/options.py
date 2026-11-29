@@ -39,10 +39,16 @@ class OptimizerParams:
     vrp_time_limit_seconds: int | float = gp.GRB.INFINITY
     # relative MIP optimality gap for the VRP solves (Gurobi's MIPGap); 1e-4 is Gurobi's default
     vrp_mip_gap: float = 1e-4
+    # Gurobi Method for the pricing LPs (None = Gurobi's default). With several threads the
+    # default may race LP algorithms (concurrent), so degenerate LPs can return different
+    # optimal vertices from run to run; a single method (e.g. 1 = dual simplex) is repeatable.
+    lp_method: int | None = None
 
     def __post_init__(self) -> None:
         if type(self.verbose) is not bool:
             raise TypeError("verbose must be bool")
+        if self.lp_method is not None and (type(self.lp_method) is not int or not -1 <= self.lp_method <= 6):
+            raise ValueError(f"lp_method must be None or a Gurobi Method in [-1, 6], got {self.lp_method!r}")
 
         if type(self.print_width) is not int:
             raise TypeError("print_width must be int")
