@@ -220,6 +220,8 @@ class InstanceSummary:
 
     # diagnostics of every VRP solve behind this optimizer's routing costs
     vrp_solves: list = field(default_factory=list)
+    # LP solves that needed a fallback method after the default solve returned no solution
+    lp_fallbacks: list = field(default_factory=list)
 
     def return_dict(self) -> dict[str, object]:
         return {
@@ -258,4 +260,5 @@ class InstanceSummary:
             "efficient_set": self.efficient_set,
             "efficient_cost": self.efficient_cost,
             "vrp_solves": [dict(record) for record in self.vrp_solves],
+            "lp_fallbacks": [dict(record) for record in self.lp_fallbacks],
         }
