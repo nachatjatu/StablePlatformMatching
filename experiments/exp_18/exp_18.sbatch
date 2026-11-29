@@ -1,6 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=exp_18
-#SBATCH --array=0-69
+#SBATCH --array=0-89
 #SBATCH --time=18:00:00
 #SBATCH --mem=32G
 #SBATCH --cpus-per-task=4

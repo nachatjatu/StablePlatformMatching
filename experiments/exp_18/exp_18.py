@@ -37,7 +37,7 @@ import stable_platform_matchings.experiments.utils as utils
 from stable_platform_matchings.optimization.solvers.dynamic_solvers import DP_KERNEL
 
 BASE_SEED = 20261129
-K_LEVELS = [1, 2, 4, 6, 8, 10, 14]  # number of merged days
+K_LEVELS = [1, 2, 3, 4, 5, 6, 7, 8, 9]  # merged days: ~23-210 farmers, the paper's Fig. 6 range
 N_REPLICATES = 10
 N_JOBS = len(K_LEVELS) * N_REPLICATES
 
