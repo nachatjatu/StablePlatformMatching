@@ -505,6 +505,9 @@ class DynamicTSPSolver:
     # routes kept for reuse across DP calls; clearing the cache only costs recomputation
     ROUTE_CACHE_MAX = 200_000
     OBJ_TOL = 1e-4
+    # relative slack for the objective check: the DP and the check sum prizes in different
+    # orders, so huge prizes (a large eta) differ by a few ulps; 1e-9 keeps 1e-4 below ~1e5
+    OBJ_REL_TOL = 1e-9
     ABS_TOL = 1e-9
     REL_TOL = 0.0
     TOP_N = 5
@@ -673,7 +676,11 @@ class DynamicTSPSolver:
                 sum(prizes_dict[farmer_id] for farmer_id in selected_farmers) - route.cost
             )
 
-            if abs(objective - alt_objective) > DynamicTSPSolver.OBJ_TOL:
+            tolerance = max(
+                DynamicTSPSolver.OBJ_TOL,
+                DynamicTSPSolver.OBJ_REL_TOL * max(abs(objective), abs(alt_objective)),
+            )
+            if abs(objective - alt_objective) > tolerance:
                 raise ValueError(f"Objective mismatch: {objective} != {alt_objective}")
 
             feasible_candidates.append((objective, route))
