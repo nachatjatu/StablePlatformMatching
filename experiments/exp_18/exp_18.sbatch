@@ -1,11 +1,11 @@
 #!/bin/bash
-#SBATCH --job-name=exp_18
-#SBATCH --array=0-89
+#SBATCH --job-name=exp_18_gen
+#SBATCH --array=0-99
 #SBATCH --time=18:00:00
 #SBATCH --mem=24G
 #SBATCH --cpus-per-task=4
-#SBATCH --output=logs/exp_18/out/%x_%A_%a.out
-#SBATCH --error=logs/exp_18/err/%x_%A_%a.err
+#SBATCH --output=logs/exp_18_gen/out/%x_%A_%a.out
+#SBATCH --error=logs/exp_18_gen/err/%x_%A_%a.err
 
 # Load required modules
 ml gurobi/11.0.2
