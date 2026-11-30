@@ -4,8 +4,9 @@ exp_17: intermediary heterogeneity and departures from the efficient matching.
 Each job is one synthetic instance, solved in every cell of a grid over three dials:
 
   - strength eps_bar: the average ambiguity level across intermediaries (tons);
-  - network spread kappa_net: eps_t = clip(a + (kappa_net - 1) * (n_t - n_bar), 0, K_t),
-    with a chosen so that mean(eps_t) = eps_bar. Deviation potential rho_t = n_t + eps_t
+  - network spread kappa_net: eps_t = max(a + (kappa_net - 1) * (n_t - n_bar), 0),
+    with a chosen so that mean(eps_t) = eps_bar. eps_t is not capped at truck capacity
+    (the capped version is in results/exp_17), so only the floor at 0 can bind. Deviation potential rho_t = n_t + eps_t
     then has mean n_bar + eps_bar in every cell. kappa_net = 1 gives everyone eps_bar,
     0 equalizes rho, 2 doubles the existing differences (up to clipping);
   - cost spread kappa_cost: het_t(kappa_cost) = het_bar + kappa_cost * (het_t - het_bar).
@@ -52,7 +53,7 @@ from stable_platform_matchings.domain.hist_sets import status_quo_quantities_for
 from stable_platform_matchings.graphs.road_graphs import RoadGraph
 import stable_platform_matchings.experiments.utils as utils
 
-EXPERIMENT = "exp_17"
+EXPERIMENT = "exp_17_uncapped"  # results/exp_17 holds the earlier run with eps_t capped at K_t
 N_INSTANCES = 140  # 10 per day: instance i uses day i mod 14
 BASE_SEED = 20261127
 
@@ -89,7 +90,7 @@ GRIDS: dict[str, list[tuple[float, float, float]]] = {
 PAY_CHECK_KAPPA_NET = {2.0}
 
 BISECTION_TOL = 1e-10
-EPS_SNAP_TOL = 1e-9  # epsilons within this of 0 or of capacity are set exactly to the bound
+EPS_SNAP_TOL = 1e-9  # epsilons within this of 0 are set exactly to 0
 
 
 def sample_instance(
@@ -137,31 +138,30 @@ def sample_instance(
 
 def spread_epsilons(
     status_quo: dict[str, float],
-    capacities: dict[str, float],
     eps_bar: float,
     kappa_net: float,
 ) -> tuple[dict[str, float], float]:
     """
-    eps_t = clip(a + (kappa_net - 1) * (n_t - n_bar), 0, K_t), with a found by bisection
-    so that mean(eps_t) = eps_bar. The mean is continuous and nondecreasing in a, so the
-    bisection converges whenever 0 <= eps_bar <= mean(K_t).
+    eps_t = max(a + (kappa_net - 1) * (n_t - n_bar), 0), with a found by bisection so
+    that mean(eps_t) = eps_bar. The offsets have mean 0, so mean(eps_t) >= a; the mean is
+    continuous and nondecreasing in a, so the bisection on [-max|offset| - 1, eps_bar + 1]
+    converges for any eps_bar >= 0.
 
     Returns:
         the epsilons and the constant a.
     """
     ids = sorted(status_quo)
     n = np.array([status_quo[i] for i in ids])
-    caps = np.array([capacities[i] for i in ids])
-    if not 0.0 <= eps_bar <= caps.mean():
-        raise ValueError(f"eps_bar={eps_bar} is outside [0, mean capacity]")
+    if eps_bar < 0.0:
+        raise ValueError(f"eps_bar={eps_bar} must be nonnegative")
 
     offsets = (kappa_net - 1.0) * (n - n.mean())
 
     def mean_eps(a: float) -> float:
-        return float(np.clip(a + offsets, 0.0, caps).mean())
+        return float(np.maximum(a + offsets, 0.0).mean())
 
-    low = -np.abs(offsets).max() - caps.max() - 1.0
-    high = np.abs(offsets).max() + caps.max() + 1.0
+    low = -np.abs(offsets).max() - 1.0
+    high = eps_bar + 1.0
     while high - low > BISECTION_TOL:
         mid = 0.5 * (low + high)
         if mean_eps(mid) < eps_bar:
@@ -170,13 +170,11 @@ def spread_epsilons(
             high = mid
     a = 0.5 * (low + high)
 
-    epsilons = np.clip(a + offsets, 0.0, caps)
-    # bisection leaves a ~1e-11 residue on intermediaries whose epsilon belongs at a bound;
-    # snap those to the bound. A near-zero epsilon makes eta (whose only cost is eta * eps)
+    epsilons = np.maximum(a + offsets, 0.0)
+    # bisection leaves a ~1e-11 residue on intermediaries whose epsilon belongs at 0;
+    # snap those to 0. A near-zero epsilon makes eta (whose only cost is eta * eps)
     # nearly free, so the stability LP becomes numerically unbounded in eta.
     epsilons[epsilons < EPS_SNAP_TOL] = 0.0
-    at_cap = epsilons > caps - EPS_SNAP_TOL
-    epsilons[at_cap] = caps[at_cap]
     return {i: float(e) for i, e in zip(ids, epsilons)}, float(a)
 
 
@@ -344,7 +342,6 @@ def main() -> None:
         i: float(q)
         for i, q in status_quo_quantities_for_method(instance, HIST_SET_METHOD).items()
     }
-    capacities = {t.id: float(t.capacity) for t in instance.intermediaries}
     fruit_value = sum(instance.fruit_price_per_ton * f.quantity for f in instance.farmers)
 
     solver_threads = utils.get_solver_threads()
@@ -423,7 +420,7 @@ def main() -> None:
             current_kappa_cost = kappa_cost
         sigmas = {i: instance.truck_fixed_cost + h for i, h in het_costs.items()}
 
-        epsilons, eps_shift = spread_epsilons(status_quo, capacities, eps_bar, kappa_net)
+        epsilons, eps_shift = spread_epsilons(status_quo, eps_bar, kappa_net)
         print(f"\n=== Cell {key} (a = {eps_shift:.4f}) ===")
 
         record = {

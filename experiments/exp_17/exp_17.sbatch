@@ -1,11 +1,11 @@
 #!/bin/bash
-#SBATCH --job-name=exp_17
+#SBATCH --job-name=exp_17_uncapped
 #SBATCH --array=0-139%20
 #SBATCH --time=03:00:00
 #SBATCH --mem=16G
 #SBATCH --cpus-per-task=4
-#SBATCH --output=logs/exp_17/out/%x_%A_%a.out
-#SBATCH --error=logs/exp_17/err/%x_%A_%a.err
+#SBATCH --output=logs/exp_17_uncapped/out/%x_%A_%a.out
+#SBATCH --error=logs/exp_17_uncapped/err/%x_%A_%a.err
 
 # Usage: sbatch experiments/exp_17/exp_17.sbatch A   (or B)
 # One array task per instance; it solves every cell of the chosen grid, checkpointing
