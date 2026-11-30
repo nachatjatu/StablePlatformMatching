@@ -1,11 +1,12 @@
 #!/bin/bash
 #SBATCH --job-name=exp_18_gen
 #SBATCH --array=0-99
-#SBATCH --time=18:00:00
+#SBATCH --time=24:00:00
 #SBATCH --mem=24G
 #SBATCH --cpus-per-task=4
 #SBATCH --output=logs/exp_18_gen/out/%x_%A_%a.out
 #SBATCH --error=logs/exp_18_gen/err/%x_%A_%a.err
+# --time: worst case is ~19 h (VRP 1 h + 3 methods x 6 h + setup); directives must stay contiguous
 
 # Load required modules
 ml gurobi/11.0.2
