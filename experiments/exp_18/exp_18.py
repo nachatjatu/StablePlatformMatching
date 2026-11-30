@@ -1,9 +1,13 @@
 """exp_18: computational scaling of the exact B&B and two heuristics.
 
-Each array job builds one instance by merging k randomly chosen observed days (real farmer
-locations, quantities and relationships; each day's intermediaries kept as distinct
-intermediaries), perturbs it as in exp_1 (quantities, eps_t ~ U[0, 6], fixed costs), and solves
-it with three methods on the same node:
+Each array job generates one synthetic instance with T intermediaries using the instance
+generator (as in exp_9): T intermediaries are sampled from the empirical location KDE, a
+two-cycle pickup calendar is drawn for them, and the instance is one random day of the second
+cycle, with the first cycle as history. A generated day has ~1.35 farmers per intermediary
+(about half the intermediaries have no pickups on a given day), so T = 15..150 gives ~20-300
+farmers, covering the paper's Fig. 6 range; the count varies a lot by day. eps_t ~ U[0, 6]
+and fixed costs are sampled as in exp_1. The instance is solved with three methods on the same
+node:
 
     efficient     fix the minimum-cost (efficient) matching, optimize payments (§4.3)
     npm_uncapped  network-prioritized matching, uncapped
@@ -14,12 +18,11 @@ time limit, and shared by all three methods; other truck counts extrapolate its 
 has its own wall-clock limit and returns its incumbent and bound on reaching it, so runs that hit
 the limit are recorded rather than lost. Results are saved after every method.
 
-Job j: size level K_LEVELS[j // N_REPLICATES], replicate j % N_REPLICATES.
+Job j: size level T_LEVELS[j // N_REPLICATES], replicate j % N_REPLICATES.
 """
 from __future__ import annotations
 
 import json
-import pickle
 import platform
 import sys
 import time
@@ -27,24 +30,37 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import yaml
 
-from stable_platform_matchings import Optimizer
+from stable_platform_matchings import InstanceGenerator, Optimizer
 from stable_platform_matchings.optimization.options import OptimizerParams, SolverOptions
 from stable_platform_matchings.domain.instance import Instance
-from stable_platform_matchings.graphs.road_graphs import RoadGraph
 import stable_platform_matchings.experiments.utils as utils
 from stable_platform_matchings.optimization.solvers.dynamic_solvers import DP_KERNEL
 
 BASE_SEED = 20261129
-K_LEVELS = [1, 2, 3, 4, 5, 6, 7, 8, 9]  # merged days: ~23-210 farmers, the paper's Fig. 6 range
+T_LEVELS = [15, 30, 45, 60, 75, 90, 105, 120, 135, 150]  # intermediaries: ~20-300 farmers
 N_REPLICATES = 10
-N_JOBS = len(K_LEVELS) * N_REPLICATES
+N_JOBS = len(T_LEVELS) * N_REPLICATES
 
-# perturbations: identical to exp_1
-MIN_QUANTITY = 0.1
-MAX_QUANTITY = 9.0
-MAX_PERTURB = 0.5
+DATA_DIR = Path("data")
+FARMERS_FULL_CSV_PATH = DATA_DIR / "farmers.csv"
+FARMERS_14_CSV_PATH = DATA_DIR / "farmers_14.csv"
+INTERMEDIARIES_CSV_PATH = DATA_DIR / "intermediaries.csv"
+GRAPH_PKL_PATH = DATA_DIR / "graph_0-14960_00_new.pickle"
+ALPHA_JSON_PATH = DATA_DIR / "precomputed_alpha.json"
+SIGMAS_JSON_PATH = DATA_DIR / "precomputed_sigmas.json"
+
+# generated calendar (as in exp_9): the instance is a day of the last cycle, with N_HIST_SETS
+# full cycles of history behind it
+CYCLE_LENGTH = 14
+N_HIST_SETS = 1
+N_CYCLES = N_HIST_SETS + 1
+INSTANCE_DAYS = list(range(N_HIST_SETS * CYCLE_LENGTH, N_CYCLES * CYCLE_LENGTH))
+# instance_farmers takes each intermediary's farmers on the instance day as its status quo, so
+# the generator's day-matched historical sets are unused (see exp_9)
+HIST_SET_METHOD = "instance_farmers"
+
+# epsilons and fixed costs: identical to exp_1 (farmer quantities come from the generator)
 MIN_EPSILON = 0.0
 MAX_EPSILON = 6.0
 HET_COST_MEAN = 0.0
@@ -65,17 +81,8 @@ LP_METHOD = 1
 SOLVER_THREADS = 4
 METHODS = ["efficient", "npm_uncapped", "paper_bnb"]  # heuristics first: saved even if B&B runs long
 
-RESULTS_DIR = Path("results") / "exp_18"
-
-
-def perturb_quantities(instance: Instance, rng: np.random.Generator) -> dict[str, float]:
-    """Perturb, round down, and clip each farmer's quantity (as in exp_1)."""
-    quantities = {}
-    for farmer in instance.farmers:
-        perturbed = farmer.quantity + rng.uniform(-MAX_PERTURB, MAX_PERTURB)
-        rounded_down = np.floor(perturbed * 10.0) / 10.0
-        quantities[farmer.id] = float(np.clip(rounded_down, MIN_QUANTITY, MAX_QUANTITY))
-    return quantities
+EXPERIMENT = "exp_18_gen"  # results/exp_18 is the earlier merged-day design
+RESULTS_DIR = Path("results") / EXPERIMENT
 
 
 def sample_epsilons(instance: Instance, rng: np.random.Generator) -> dict[str, float]:
@@ -93,38 +100,6 @@ def perturb_het_costs(instance: Instance, rng: np.random.Generator) -> dict[str,
             4.0 * instance.dist_to_mill[intermediary.id] + rng.normal(HET_COST_MEAN, HET_COST_SD)
         )
         for intermediary in instance.intermediaries
-    }
-
-
-def merge_days(day_paths: list[Path]) -> dict[str, Any]:
-    """
-    Merge daily instance files into one instance dict.
-
-    Farmer IDs are unique across days. The same intermediaries appear every day, so each day's
-    intermediaries get a day suffix and stay distinct, each with that day's historical routes.
-    """
-    farmers, intermediaries, mills = [], [], None
-    for path in day_paths:
-        with path.open("r") as file:
-            day = yaml.safe_load(file)
-        suffix = "_" + path.stem
-        for farmer in day["farmers"]:
-            farmers.append({**farmer, "intermediary_id": farmer["intermediary_id"] + suffix})
-        for intermediary in day["intermediaries"]:
-            intermediaries.append(
-                {**intermediary, "intermediary_id": intermediary["intermediary_id"] + suffix}
-            )
-        mills = mills if mills is not None else day["mills"]
-
-    farmer_ids = [farmer["farmer_id"] for farmer in farmers]
-    if len(set(farmer_ids)) != len(farmer_ids):
-        raise ValueError("Farmer IDs collide across the merged days.")
-
-    return {
-        "instance_id": "merged_" + "+".join(path.stem for path in day_paths),
-        "farmers": farmers,
-        "intermediaries": intermediaries,
-        "mills": mills,
     }
 
 
@@ -146,38 +121,43 @@ def main() -> None:
     if not 0 <= job_id < N_JOBS:
         raise SystemExit(f"JOB_ID must be in [0, {N_JOBS - 1}]")
 
-    k = K_LEVELS[job_id // N_REPLICATES]
+    n_intermediaries = T_LEVELS[job_id // N_REPLICATES]
     replicate = job_id % N_REPLICATES
 
-    data_path = Path("data")
-    day_paths_all = sorted((data_path / "anon_14_day_instances").glob("2020-*.yaml"))
-    graph_path = data_path / "graph_0-14960_00_new.pickle"
-    if len(day_paths_all) != 14:
-        raise FileNotFoundError(f"Expected 14 daily instances, found {len(day_paths_all)}")
-
-    # seeding: sampling stream (days, perturbations) and a solver seed
+    # seeding: generator streams (intermediaries, calendar), a sampling stream (instance day,
+    # epsilons, fixed costs) and a solver seed
     seed_sequence = np.random.SeedSequence([BASE_SEED, job_id])
-    sampling_seed_sequence, optimizer_seed_sequence = seed_sequence.spawn(2)
-    rng = np.random.default_rng(sampling_seed_sequence)
-    optimizer_seed = int(optimizer_seed_sequence.generate_state(1, dtype=np.uint32)[0])
+    intermediary_ss, calendar_ss, sampling_ss, optimizer_ss = seed_sequence.spawn(4)
+    intermediary_seed = int(intermediary_ss.generate_state(1, dtype=np.uint32)[0])
+    calendar_seed = int(calendar_ss.generate_state(1, dtype=np.uint32)[0])
+    rng = np.random.default_rng(sampling_ss)
+    optimizer_seed = int(optimizer_ss.generate_state(1, dtype=np.uint32)[0])
 
-    day_indices = sorted(rng.choice(len(day_paths_all), size=k, replace=False).tolist())
-    day_paths = [day_paths_all[i] for i in day_indices]
-    print(f"job {job_id}: k = {k}, replicate {replicate}, days {[p.stem for p in day_paths]}")
+    day = int(rng.choice(INSTANCE_DAYS))
+    print(f"job {job_id}: T = {n_intermediaries}, replicate {replicate}, day {day}")
 
-    # ---- setup: merge, perturb, attach road graph (timed, not part of any method)
+    # ---- setup: generate intermediaries, calendar and the day's instance (timed, not part of
+    # any method)
     t0 = time.perf_counter()
-    merged = merge_days(day_paths)
-    quantities = perturb_quantities(Instance.from_dict(merged), rng)
-    instance = Instance.from_dict(merged, force_quantities=quantities)
-    with graph_path.open("rb") as file:
-        graph = pickle.load(file)
-    instance.set_graph(RoadGraph(graph))
+    generator = InstanceGenerator(
+        farmers_full_csv_path=FARMERS_FULL_CSV_PATH,
+        farmers_14_csv_path=FARMERS_14_CSV_PATH,
+        intermediaries_csv_path=INTERMEDIARIES_CSV_PATH,
+        graph_pkl_path=GRAPH_PKL_PATH,
+        alpha_json_path=ALPHA_JSON_PATH,
+        sigmas_json_path=SIGMAS_JSON_PATH,
+    )
+    generator.gen_intermediaries(n_intermediaries=n_intermediaries, seed=intermediary_seed)
+    generator.gen_calendar(n_cycles=N_CYCLES, cycle_length=CYCLE_LENGTH, seed=calendar_seed)
+    instance = generator.gen_instance(
+        instance_id=f"{EXPERIMENT}_{job_id}", day=day, n_hist_sets=N_HIST_SETS
+    )
     epsilons = sample_epsilons(instance, rng)
     het_costs = perturb_het_costs(instance, rng)
     setup_wall_time = time.perf_counter() - t0
-    print(f"{len(instance.farmers)} farmers, {len(instance.intermediaries)} intermediaries; "
-          f"setup {setup_wall_time:.1f} s")
+    n_active = len({farmer.intermediary_id for farmer in instance.farmers})
+    print(f"{len(instance.farmers)} farmers, {len(instance.intermediaries)} intermediaries "
+          f"({n_active} with farmers on day {day}); setup {setup_wall_time:.1f} s")
 
     # ---- routing: one VRP, shared by all methods (timed separately)
     solver_threads = SOLVER_THREADS
@@ -213,7 +193,7 @@ def main() -> None:
         schema_version=1,
         job_id=job_id,
         experiment_metadata={
-            "experiment": "exp_18",
+            "experiment": EXPERIMENT,
             "base_seed": BASE_SEED,
             "job_id": job_id,
             "python_version": platform.python_version(),
@@ -223,11 +203,13 @@ def main() -> None:
             "solver_threads": solver_threads,
             "environment": environment,
             "constants": {
-                "k_levels": K_LEVELS,
+                "t_levels": T_LEVELS,
                 "n_replicates": N_REPLICATES,
-                "min_quantity": MIN_QUANTITY,
-                "max_quantity": MAX_QUANTITY,
-                "max_perturb": MAX_PERTURB,
+                "cycle_length": CYCLE_LENGTH,
+                "n_cycles": N_CYCLES,
+                "n_hist_sets": N_HIST_SETS,
+                "instance_days": INSTANCE_DAYS,
+                "hist_set_method": HIST_SET_METHOD,
                 "min_epsilon": MIN_EPSILON,
                 "max_epsilon": MAX_EPSILON,
                 "het_cost_mean": HET_COST_MEAN,
@@ -243,11 +225,14 @@ def main() -> None:
             },
         },
         instance={
-            "k": k,
+            "n_intermediaries_level": n_intermediaries,
             "replicate": replicate,
-            "days": [path.stem for path in day_paths],
+            "day": day,
             "n_farmers": len(instance.farmers),
             "n_intermediaries": len(instance.intermediaries),
+            "n_active_intermediaries": n_active,
+            "intermediary_seed": intermediary_seed,
+            "calendar_seed": calendar_seed,
             "optimizer_seed": optimizer_seed,
             "seed_sequence_state": seed_sequence.state,
         },
@@ -265,7 +250,7 @@ def main() -> None:
             structured_farmer_payments=False,
             dominance_constraints=False,
             early_stop_threshold=EARLY_STOP_THRESHOLD,
-            hist_set_method="instance_farmers",
+            hist_set_method=HIST_SET_METHOD,
             pay_unmatched=False,
             seed=optimizer_seed,
             stabilize_final_solution=False,
