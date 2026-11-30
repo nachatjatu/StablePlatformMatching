@@ -7,7 +7,8 @@ level has one solve per job and solves are paired across epsilon levels.
 Job j uses observed day j mod 14, so the 196 jobs give exactly 14 perturbed
 instances per day (no random day draw). Farmer quantities and heterogeneous
 costs are perturbed as in exp_1, from a seed that depends only on BASE_SEED and j.
-The earlier design (results/exp_2_sweep) reused exp_1_exact's run-0 instances,
+The earlier design (results/exp_2_sweep on the cluster; locally
+results/archive/superseded/exp_2_sweep_random_days) reused exp_1_exact's run-0 instances,
 whose days were drawn at random.
 """
 from __future__ import annotations

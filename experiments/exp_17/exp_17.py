@@ -6,7 +6,8 @@ Each job is one synthetic instance, solved in every cell of a grid over three di
   - strength eps_bar: the average ambiguity level across intermediaries (tons);
   - network spread kappa_net: eps_t = max(a + (kappa_net - 1) * (n_t - n_bar), 0),
     with a chosen so that mean(eps_t) = eps_bar. eps_t is not capped at truck capacity
-    (the capped version is in results/exp_17), so only the floor at 0 can bind. Deviation potential rho_t = n_t + eps_t
+    (the capped version is results/exp_17 on the cluster; locally archived as
+    results/archive/superseded/exp_17_capped), so only the floor at 0 can bind. Deviation potential rho_t = n_t + eps_t
     then has mean n_bar + eps_bar in every cell. kappa_net = 1 gives everyone eps_bar,
     0 equalizes rho, 2 doubles the existing differences (up to clipping);
   - cost spread kappa_cost: het_t(kappa_cost) = het_bar + kappa_cost * (het_t - het_bar).
