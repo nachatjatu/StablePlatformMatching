@@ -69,7 +69,7 @@ HET_COST_SD = 100_000.0
 VRP_MODE = "approximate"
 VRP_TIME_LIMIT_SECONDS = 3600
 VRP_MIP_GAP = 1e-4
-METHOD_TIME_LIMIT_SECONDS = 4 * 3600
+METHOD_TIME_LIMIT_SECONDS = 6 * 3600
 # 0 = run B&B to proven optimality. A relative threshold (exp_1 uses 1e-4) divides by the profit,
 # which the shared routing cost shifts, so B&B time would depend on VRP quality; pruning is absolute.
 EARLY_STOP_THRESHOLD = 0.0
