@@ -1,12 +1,14 @@
 """exp_2: platform outcomes vs. a common ambiguity level epsilon.
 
-Each array job samples one semi-synthetic instance and solves it at every
+Each array job builds one semi-synthetic instance and solves it at every
 epsilon in EPSILONS (the same epsilon for every intermediary), so each epsilon
 level has one solve per job and solves are paired across epsilon levels.
 
-The instance for job j is exp_1_exact's job j, run 0: same seed, same farmer
-quantities and heterogeneous costs. exp_1's per-intermediary epsilon draws are
-made and discarded so the random stream stays aligned with exp_1.
+Job j uses observed day j mod 14, so the 196 jobs give exactly 14 perturbed
+instances per day (no random day draw). Farmer quantities and heterogeneous
+costs are perturbed as in exp_1, from a seed that depends only on BASE_SEED and j.
+The earlier design (results/exp_2_sweep) reused exp_1_exact's run-0 instances,
+whose days were drawn at random.
 """
 from __future__ import annotations
 
@@ -25,13 +27,11 @@ from stable_platform_matchings.domain.instance import Instance
 from stable_platform_matchings.graphs.road_graphs import RoadGraph
 import stable_platform_matchings.experiments.utils as utils
 
-BASE_SEED = 20260806  # exp_1's seed
-RUN_INDEX = 0  # seed run index: matches exp_1_exact run 0
+BASE_SEED = 20261130
+N_JOBS = 196  # 14 days x 14 perturbed instances
 MIN_QUANTITY = 0.1
 MAX_QUANTITY = 9.0
 MAX_PERTURB = 0.5
-EXP_1_MIN_EPSILON = 0.0  # exp_1's epsilon range, only to keep the random stream aligned
-EXP_1_MAX_EPSILON = 6.0
 HET_COST_MEAN = 0.0
 HET_COST_SD = 100_000.0
 VRP_MODE = "exact"
@@ -39,7 +39,7 @@ VRP_TIME_LIMIT_SECONDS = 1800
 VRP_MIP_GAP = 1e-4  # relative gap for VRP solves; Gurobi's default MIPGap
 EARLY_STOP_THRESHOLD = 1e-4  # relative B&B gap at which solves stop; matches VRP_MIP_GAP
 EPSILONS = [1, 2, 3, 4, 5, 6, 7, 8, 9]
-RESULTS_DIR = Path("results") / "exp_2_sweep"
+RESULTS_DIR = Path("results") / "exp_2_sweep_mod"
 
 
 def perturb_quantities(
@@ -62,15 +62,6 @@ def perturb_quantities(
         quantities[farmer.id] = float(clipped)
 
     return quantities
-
-
-def skip_exp_1_epsilon_draws(
-    instance: Instance,
-    rng: np.random.Generator,
-) -> None:
-    """Make (and discard) exp_1's per-intermediary epsilon draws."""
-    for _ in instance.intermediaries:
-        rng.uniform(EXP_1_MIN_EPSILON, EXP_1_MAX_EPSILON)
 
 
 def common_epsilons(
@@ -120,9 +111,7 @@ def run_job(
 
     # set random seeding
     print("Setting random seeding...")
-    seed_sequence = np.random.SeedSequence(
-        [BASE_SEED, job_id, RUN_INDEX]
-    )
+    seed_sequence = np.random.SeedSequence([BASE_SEED, job_id])
     sampling_seed_sequence, optimizer_seed_sequence = (
         seed_sequence.spawn(2)
     )
@@ -136,7 +125,7 @@ def run_job(
 
     # load instance and perturb quantities
     print("Loading instance...")
-    instance_index = int(rng.integers(len(instance_paths)))
+    instance_index = job_id % len(instance_paths)
     instance_path = instance_paths[instance_index]
     initial_instance = Instance.from_yaml(instance_path)
     quantities = perturb_quantities(
@@ -152,10 +141,6 @@ def run_job(
 
     # sample inputs
     print("Sampling inputs...")
-    skip_exp_1_epsilon_draws(
-        instance=instance,
-        rng=rng,
-    )
     het_costs = perturb_het_costs(
         instance=instance,
         rng=rng,
@@ -200,7 +185,6 @@ def run_job(
             "metadata": {
                 "run_index": epsilon_index,
                 "epsilon": float(epsilon),
-                "seed_run_index": RUN_INDEX,
                 "optimizer_seed": optimizer_seed,
                 "seed_sequence_state": seed_sequence.state,
                 "sampling_seed_sequence_state": (
@@ -223,6 +207,8 @@ def main() -> None:
         raise SystemExit("Usage: python experiment.py JOB_ID")
 
     job_id = int(sys.argv[1])
+    if not 0 <= job_id < N_JOBS:
+        raise SystemExit(f"JOB_ID must be in [0, {N_JOBS})")
 
     # get data paths
     data_path = Path("data")
@@ -258,7 +244,7 @@ def main() -> None:
 
     experiment_metadata = {
         "experiment": "exp_2",
-        "design": "epsilon_sweep",
+        "design": "epsilon_sweep_modulo_days",
         "base_seed": BASE_SEED,
         "job_id": job_id,
         "python_version": platform.python_version(),
@@ -270,13 +256,11 @@ def main() -> None:
         "solver_threads": solver_threads,
         "environment": environment,
         "constants": {
-            "seed_run_index": RUN_INDEX,
+            "n_jobs": N_JOBS,
             "epsilons": EPSILONS,
             "min_quantity": MIN_QUANTITY,
             "max_quantity": MAX_QUANTITY,
             "max_perturb": MAX_PERTURB,
-            "exp_1_min_epsilon": EXP_1_MIN_EPSILON,
-            "exp_1_max_epsilon": EXP_1_MAX_EPSILON,
             "het_cost_mean": HET_COST_MEAN,
             "het_cost_sd": HET_COST_SD,
             "vrp_mode": VRP_MODE,

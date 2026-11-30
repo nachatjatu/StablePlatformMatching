@@ -1,11 +1,11 @@
 #!/bin/bash
-#SBATCH --job-name=exp_2
+#SBATCH --job-name=exp_2_sweep_mod
 #SBATCH --array=0-195%20
 #SBATCH --time=03:00:00
 #SBATCH --mem=16G
 #SBATCH --cpus-per-task=4
-#SBATCH --output=logs/exp_2_sweep/out/%x_%A_%a.out
-#SBATCH --error=logs/exp_2_sweep/err/%x_%A_%a.err
+#SBATCH --output=logs/exp_2_sweep_mod/out/%x_%A_%a.out
+#SBATCH --error=logs/exp_2_sweep_mod/err/%x_%A_%a.err
 
 # Load required modules
 ml gurobi/11.0.2
@@ -36,6 +36,8 @@ export NUMEXPR_NUM_THREADS=$SLURM_CPUS_PER_TASK
 # Optional but useful for your own code
 export GUROBI_THREADS=$SLURM_CPUS_PER_TASK
 export PYTHONUNBUFFERED=1
+# fixed string hashing: set/dict iteration order (and so LP row order) repeats across runs
+export PYTHONHASHSEED=0
 
 # Run experiment for this array index
 python3 experiments/exp_2/exp_2.py $SLURM_ARRAY_TASK_ID
