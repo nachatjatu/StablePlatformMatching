@@ -217,6 +217,9 @@ class InstanceSummary:
     # and its transport cost (routing plus fixed costs)
     efficient_set: list[str] | None = None
     efficient_cost: float | None = None
+    # npm strategies: the step k (number of intermediaries forced in, in priority order) whose
+    # candidate is the returned solution; k = 0 is the efficient-matching candidate
+    npm_k: int | None = None
 
     # diagnostics of every VRP solve behind this optimizer's routing costs
     vrp_solves: list = field(default_factory=list)
@@ -269,6 +272,7 @@ class InstanceSummary:
             "forced_upper_bound": self.forced_upper_bound,
             "efficient_set": self.efficient_set,
             "efficient_cost": self.efficient_cost,
+            "npm_k": self.npm_k,
             "vrp_solves": [dict(record) for record in self.vrp_solves],
             "lp_fallbacks": [dict(record) for record in self.lp_fallbacks],
             "termination": self.termination,

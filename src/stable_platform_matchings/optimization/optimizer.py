@@ -1728,6 +1728,8 @@ class Optimizer:
         self.output.subsubsection(f"Number of Trucks = {min_trucks}")
         self.output.metric("Cost", min_cost_matching.cost, precision=0)
         routing_cost_by_truck_count = {min_trucks: min_cost_matching.cost}
+        # the routes behind each exact routing cost (approximate costs have none)
+        self.routing_matching_by_truck_count = {min_trucks: min_cost_matching}
 
         for n_trucks in range(
             min_trucks + 1, min(self.n_intermediaries + 1, min_trucks + Optimizer.N_MATCHINGS)
@@ -1743,6 +1745,7 @@ class Optimizer:
                     mip_gap=self.params.vrp_mip_gap,
                 )
                 cost = matching.cost
+                self.routing_matching_by_truck_count[n_trucks] = matching
 
             elif self.params.vrp_mode == "approximate":
                 cost = (
@@ -1782,6 +1785,7 @@ class Optimizer:
                     mip_gap=self.params.vrp_mip_gap,
                 )
                 cost = matching.cost
+                self.routing_matching_by_truck_count[k] = matching
             elif self.params.vrp_mode == "approximate":
                 base_n, base_cost = next(iter(self.routing_cost_by_truck_count.items()))
                 cost = base_cost + (k - base_n) * self.instance.truck_fixed_cost

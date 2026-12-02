@@ -131,6 +131,7 @@ def solve_npm(
                 optimizer.best_lb = forced_lb_result.platform_profit
                 optimizer.best_lb_set = branch.min_cost_set
                 optimizer.best_lb_result = forced_lb_result
+                optimizer.instance_summary.npm_k = k
 
                 optimizer.record_summary()
 
