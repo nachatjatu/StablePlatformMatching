@@ -88,6 +88,9 @@ class Optimizer:
 
         self.n_farmers = len(self.instance.farmers)
         self.n_intermediaries = len(self.instance.intermediaries)
+        # every truck route is nonempty, so a fleet can have at most one truck per farmer:
+        # matchings with more intermediaries than farmers are infeasible
+        self.max_fleet_size = min(self.n_intermediaries, self.n_farmers)
 
         self.output.metric("farmers", self.n_farmers)
         self.output.metric("intermediaries", self.n_intermediaries)
@@ -1711,7 +1714,7 @@ class Optimizer:
         self.output.subsection("Solving for minimum cost matching")
         min_cost_matching = self.vrp_solver.solve(
             n_vehicles_lower_bound=1,
-            n_vehicles_upper_bound=self.n_intermediaries,
+            n_vehicles_upper_bound=self.max_fleet_size,
             threads=self.params.threads,
             time_limit_seconds=self.params.vrp_time_limit_seconds,
             mip_gap=self.params.vrp_mip_gap,
@@ -1732,7 +1735,7 @@ class Optimizer:
         self.routing_matching_by_truck_count = {min_trucks: min_cost_matching}
 
         for n_trucks in range(
-            min_trucks + 1, min(self.n_intermediaries + 1, min_trucks + Optimizer.N_MATCHINGS)
+            min_trucks + 1, min(self.max_fleet_size + 1, min_trucks + Optimizer.N_MATCHINGS)
         ):
             self.output.blank()
             self.output.subsubsection(f"Number of Trucks = {n_trucks}")
@@ -1766,10 +1769,11 @@ class Optimizer:
 
     def _ensure_routing_costs_up_to(self, n_trucks: int) -> None:
         """Make sure routing_cost_by_truck_count has an entry for every
-        truck count up to n_trucks (capped at n_intermediaries), computing
-        and caching any missing values on demand.
+        truck count up to n_trucks (capped at max_fleet_size, the smaller of the
+        number of intermediaries and of farmers), computing and caching any
+        missing values on demand.
         """
-        n_trucks = min(n_trucks, self.n_intermediaries)
+        n_trucks = min(n_trucks, self.max_fleet_size)
         current_max = max(self.routing_cost_by_truck_count)
 
         if n_trucks <= current_max:
