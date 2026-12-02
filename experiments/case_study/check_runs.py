@@ -8,9 +8,10 @@ runs, integrality, LP fallbacks, times and the inefficiency counts of Section 7.
     C3  W_F min <= max, W_T min <= max; unmatched intermediaries have pi_t = 0
     C4  mean eps_t = eps_bar; with kappa_dev = 1 every eps_t = eps_bar
     C5  Pi* nonincreasing in eps_bar, for every instance and (kappa_dev, kappa_cost)
-    C6  exact oracle, every VRP proven optimal, no B&B or NPM run stopped at a time limit
+    C6  exact oracle, every VRP proven optimal, every B&B proven optimal (no early stop or time
+        limit), every NPM run complete
 
-Tolerances: profits compare up to the B&B's relative gap (1e-4 of |Pi*|) plus 1e-9 V (plus 1 Rp for
+Tolerances: profits compare up to the B&B's pruning tolerance (1 Rp) plus 1e-9 V (plus 1 Rp for
 the welfare reoptimizations, which keep profit >= Pi* - 1 Rp); identities
 and equalities to 1e-8 V; epsilons to 1e-8.
 
@@ -27,7 +28,7 @@ from pathlib import Path
 
 import numpy as np
 
-GAP = 1e-4
+PRUNE_TOL = 1.0  # Rp; Optimizer.BRANCH_PRUNE_TOL: B&B optimality is up to this
 TAU = 1e-5
 PRIMARY_OBJECTIVE_TOL = 1.0  # Rp; Optimizer.PRIMARY_OBJECTIVE_TOL
 
@@ -56,7 +57,7 @@ def main() -> None:
             key = f"{name} eps {s['eps_bar']:g} dev {s['kappa_dev']:g} cost {s['kappa_cost']:g}"
             V = r["fruit_value"]
             opt, eff, npm = r["opt"]["profit"], r["eff"]["profit"], r["npm"]["profit"]
-            tol = GAP * abs(opt) + 1e-9 * V
+            tol = PRUNE_TOL + 1e-9 * V
             times.append(r["time"])
             npm_times.append(r["npm"]["time"])
 
@@ -99,7 +100,7 @@ def main() -> None:
             # C6
             if r["vrp_mode"] != "exact" or not r["vrp_all_proven_optimal"]:
                 violations["C6"].append(f"{key}: oracle not exact")
-            if r["status"] not in ("optimal", "early_stop"):
+            if r["status"] != "optimal":
                 violations["C6"].append(f"{key}: B&B status {r['status']}")
             if r["npm"]["status"] != "complete":
                 violations["C6"].append(f"{key}: NPM status {r['npm']['status']}")
@@ -115,7 +116,7 @@ def main() -> None:
     for (name, dev, cost), pts in by_curve.items():
         pts.sort()
         for (e0, p0), (e1, p1) in zip(pts, pts[1:]):
-            if p1 > p0 + GAP * abs(p0) + 1e-9:
+            if p1 > p0 + PRUNE_TOL:
                 violations["C5"].append(f"{name} dev {dev:g} cost {cost:g}: Pi* rises "
                                         f"{p0:.0f} -> {p1:.0f} from eps {e0:g} to {e1:g}")
 
