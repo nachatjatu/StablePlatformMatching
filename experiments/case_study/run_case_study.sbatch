@@ -1,7 +1,7 @@
 #!/bin/bash
 #SBATCH --job-name=case_study
 #SBATCH --time=06:00:00
-#SBATCH --mem=16G
+#SBATCH --mem=8G
 #SBATCH --cpus-per-task=4
 #SBATCH --output=logs/case_study/out/%x_%A_%a.out
 #SBATCH --error=logs/case_study/err/%x_%A_%a.err
