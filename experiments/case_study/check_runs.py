@@ -100,7 +100,9 @@ def main() -> None:
             # C6
             if r["vrp_mode"] != "exact" or not r["vrp_all_proven_optimal"]:
                 violations["C6"].append(f"{key}: oracle not exact")
-            if r["status"] != "optimal":
+            # with BNB_GAP = 0, "early_stop" fires only when the bounds meet (gap exactly 0),
+            # which is proven optimality reached before the queue is empty
+            if not (r["status"] == "optimal" or (r["status"] == "early_stop" and r["rel_gap"] == 0.0)):
                 violations["C6"].append(f"{key}: B&B status {r['status']}")
             if r["npm"]["status"] != "complete":
                 violations["C6"].append(f"{key}: NPM status {r['npm']['status']}")
