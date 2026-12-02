@@ -15,7 +15,7 @@ Scenario (eps_bar, kappa_dev, kappa_cost), Section 5:
 
 Each scenario is solved twice on one Optimizer (the exact VRPs, one per fleet size, are solved once
 at setup and reused across the 144 scenarios):
-    paper_bnb     exact B&B, gap 1e-4, no time limit: Pi*, y*, the welfare reoptimizations
+    paper_bnb     exact B&B to proven optimality (no early stop), no time limit: Pi*, y*, the welfare reoptimizations
                   (max intermediary welfare = the reference solution; max farmer welfare), and
                   the root's minimum-cost matching y_eff with Pi_eff (Section 7 a-d)
     npm_uncapped  network-prioritized matching: Pi_NPM, its k, its time (Section 7 e)
@@ -68,7 +68,7 @@ HIST_SET_METHOD = "instance_farmers"  # n_t = tons of t's own farmers in the ins
 VRP_MODE = "exact"
 VRP_MIP_GAP = 1e-4
 VRP_TIME_LIMIT_SECONDS = 1800  # never binding in exp_17 (59,760 solves, all proven optimal)
-BNB_GAP = 1e-4  # relative gap at which the B&B stops
+BNB_GAP = 0.0  # B&B early-stop gap: 0 = run until no open node is left (proven optimal)
 BISECTION_TOL = 1e-10
 EPS_SNAP_TOL = 1e-9  # bisection residue on eps_t that belong at 0 (else eta is nearly free)
 
