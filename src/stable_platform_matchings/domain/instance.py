@@ -71,8 +71,8 @@ class Instance:
     FRUIT_PRICE_PER_TON = FRUIT_PRICE_PER_KG * 1000
 
     TRUCK_CAPACITY_TONS = 9.0  # default value for capacity constraint
-    TRUCK_FIXED_COST = 800000  # default value for truck fixed cost, local currency
-    TRUCK_COST_PER_KM = 2625  # (2625.0 + 2065.0) / 2.0, local currency
+    TRUCK_FIXED_COST = 100000 * TRUCK_CAPACITY_TONS  # 100K Rp per ton of capacity
+    TRUCK_COST_PER_KM = 2625  
     TRUCK_COST_PER_M = TRUCK_COST_PER_KM / 1000
 
     MILL_LOC = [-0.682643, 102.501522]
@@ -206,6 +206,8 @@ class Instance:
                 "truck_cost_per_m": self.truck_cost_per_m,
                 "fruit_price_per_ton": self.fruit_price_per_ton,
                 "lc_to_usd": self.lc_to_usd,
+                # dirt edges weigh DIRT_FACTOR x their length (routing tree, costs, dist_to_mill)
+                "dirt_factor": RoadGraph.DIRT_FACTOR,
             },
             "distances": {
                 "total": {

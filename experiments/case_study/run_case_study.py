@@ -1,0 +1,387 @@
+"""
+Case-study runs (protocol v1, Nov 30 2026, Sections 5-8): one instance under all 144 scenarios.
+
+Instance i is the i-th file of data/case_study_instances in sorted order (c00_d01 .. c50_d14), so
+batch 1 (cycles 0-10) is i = 0..153 and batch b = 2..5 is i = 154 + 140 (b - 2) .. + 139.
+
+Scenario (eps_bar, kappa_dev, kappa_cost), Section 5:
+    n_t     status-quo quantity: tons of t's own farmers in the instance
+    eps_t   max(0, a + (kappa_dev - 1)(n_t - n_bar)), a such that mean(eps_t) = eps_bar
+            (a = eps_bar when no eps_t is at 0, else bisection on [eps_bar - max b, eps_bar - min b]
+            to 1e-10); no upper truncation
+    sigma_t(kappa_cost) = sigma_bar + kappa_cost (sigma_t - sigma_bar); a run stops (raises) if a
+            cost is <= 0. sigma_t = truck fixed cost + 2 * road travel cost + nu_t (build_instances)
+    rho_t   n_t + min(eps_t, sum_f q_f - n_t)
+
+Each scenario is solved twice on one Optimizer (the exact VRPs, one per fleet size, are solved once
+at setup and reused across the 144 scenarios):
+    paper_bnb     exact B&B, gap 1e-4, no time limit: Pi*, y*, the welfare reoptimizations
+                  (max intermediary welfare = the reference solution; max farmer welfare), and
+                  the root's minimum-cost matching y_eff with Pi_eff (Section 7 a-d)
+    npm_uncapped  network-prioritized matching: Pi_NPM, its k, its time (Section 7 e)
+Relationships kept (Section 7 f): shares of farmers and tons whose status-quo intermediary is in
+y*, and the best assignment of y*'s VRP routes to y*'s intermediaries (max farmers kept, and
+separately max tons kept). The reference solution's tons per intermediary and each farmer's
+assigned intermediary come from the farmer-maximizing assignment.
+
+Usage (repo root):  python experiments/case_study/run_case_study.py INSTANCE_INDEX
+                    python experiments/case_study/run_case_study.py --describe c00_d01 [...]
+Results: results/case_study/{instance}.json.gz, saved after every scenario; rerunning resumes.
+"""
+
+from __future__ import annotations
+
+import argparse
+import gzip
+import json
+import pickle
+import time
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import yaml
+from scipy.optimize import linear_sum_assignment
+
+from stable_platform_matchings import Optimizer
+from stable_platform_matchings.domain.hist_sets import status_quo_quantities_for_method
+from stable_platform_matchings.domain.instance import Instance
+from stable_platform_matchings.graphs.road_graphs import RoadGraph
+from stable_platform_matchings.optimization.options import OptimizerParams, SolverOptions
+import stable_platform_matchings.experiments.utils as utils
+
+import build_instances  # same folder: fixed_costs, GENERATOR_VERSION
+
+EXPERIMENT = "case_study"
+SCHEMA_VERSION = 1
+INSTANCE_DIR = Path("data/case_study_instances")
+GRAPH_PATH = Path("data/graph_0-14960_00_new.pickle")
+RESULTS_DIR = Path("results") / EXPERIMENT
+
+EPS_BARS = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]
+KAPPA_DEVS = [0.5, 1.0, 1.5, 2.0]
+KAPPA_COSTS = [0.5, 1.0, 1.5, 2.0]
+# grouped by kappa_cost so the fixed costs are reset only four times
+SCENARIOS = [(e, d, c) for c in KAPPA_COSTS for d in KAPPA_DEVS for e in EPS_BARS]
+
+HIST_SET_METHOD = "instance_farmers"  # n_t = tons of t's own farmers in the instance
+VRP_MODE = "exact"
+VRP_MIP_GAP = 1e-4
+VRP_TIME_LIMIT_SECONDS = 1800  # never binding in exp_17 (59,760 solves, all proven optimal)
+BNB_GAP = 1e-4  # relative gap at which the B&B stops
+BISECTION_TOL = 1e-10
+EPS_SNAP_TOL = 1e-9  # bisection residue on eps_t that belong at 0 (else eta is nearly free)
+
+
+# ---------------------------------------------------------------------------------- scenarios
+
+def ambiguity_levels(n: dict[str, float], eps_bar: float, kappa_dev: float
+                     ) -> tuple[dict[str, float], float, int]:
+    """eps_t of (1), the shift a, and the number of eps_t at zero."""
+    ids = list(n)
+    b = (kappa_dev - 1.0) * (np.array([n[t] for t in ids]) - np.mean([n[t] for t in ids]))
+    if eps_bar + b.min() >= 0.0:
+        a = eps_bar
+    else:
+        low, high = eps_bar - b.max(), eps_bar - b.min()
+        while high - low > BISECTION_TOL:
+            mid = 0.5 * (low + high)
+            if np.maximum(mid + b, 0.0).mean() < eps_bar:
+                low = mid
+            else:
+                high = mid
+        a = 0.5 * (low + high)
+    eps = np.maximum(a + b, 0.0)
+    eps[eps < EPS_SNAP_TOL] = 0.0
+    return {t: float(e) for t, e in zip(ids, eps)}, float(a), int((eps == 0.0).sum())
+
+
+def spread_costs(sigma: dict[str, float], kappa_cost: float) -> dict[str, float]:
+    """sigma_t(kappa_cost) of (2); raises on a nonpositive cost (the protocol says stop)."""
+    bar = float(np.mean(list(sigma.values())))
+    out = {t: bar + kappa_cost * (s - bar) for t, s in sigma.items()}
+    bad = {t: s for t, s in out.items() if s <= 0.0}
+    if bad:
+        raise ValueError(f"nonpositive fixed cost at kappa_cost={kappa_cost}: {bad}")
+    return out
+
+
+def load_instance(path: Path, road_graph: RoadGraph | None) -> tuple[Instance, dict]:
+    with path.open() as file:
+        provenance = yaml.safe_load(file)["provenance"]
+    instance = Instance.from_yaml(path)
+    if road_graph is not None:
+        instance.set_graph(road_graph)
+    return instance, provenance
+
+
+def describe(names: list[str]) -> None:
+    """Step 2: eps_t and sigma_t(kappa_cost) for some instances under four scenarios."""
+    shown = [(3.0, 1.0, 1.0), (3.0, 2.0, 1.0), (3.0, 0.5, 2.0), (7.0, 2.0, 0.5)]
+    for name in names:
+        instance, prov = load_instance(INSTANCE_DIR / f"{name}.yaml", None)
+        n = {t: float(q) for t, q in status_quo_quantities_for_method(instance, HIST_SET_METHOD).items()}
+        sigma = build_instances.fixed_costs(instance, prov)
+        print(f"\n{name}: {len(instance.farmers)} farmers, {sum(n.values()):.1f} t; "
+              f"sigma_bar {np.mean(list(sigma.values())):,.0f} Rp")
+        header = "".join(f" | eps {e:g} dev {d:g} cost {c:g}".ljust(36) for e, d, c in shown)
+        print(f"{'intermediary':<20}{'n_t':>6}" + header)
+        cols = []
+        for e, d, c in shown:
+            eps, a, _ = ambiguity_levels(n, e, d)
+            cols.append((eps, spread_costs(sigma, c)))
+        for t in n:
+            row = "".join(f" | eps {eps[t]:5.2f}  sigma {s[t]:>11,.0f}".ljust(36) for eps, s in cols)
+            print(f"{t:<20}{n[t]:>6.1f}" + row)
+
+
+# ------------------------------------------------------------------------------------ records
+
+def options(strategy: str, seed: int) -> SolverOptions:
+    return SolverOptions(
+        strategy=strategy,
+        structured_farmer_payments=False,
+        dominance_constraints=False,
+        early_stop_threshold=BNB_GAP,
+        hist_set_method=HIST_SET_METHOD,
+        pay_unmatched=False,
+        seed=seed,
+        stabilize_final_solution=strategy == "paper_bnb",
+    )
+
+
+def welfare(result: Any, sigma: dict[str, float], routing: dict[int, float],
+            truck_fixed_cost: float) -> dict[str, Any] | None:
+    """Profit, welfare and transport cost of one solution, with the fixed/routing split."""
+    if result is None:
+        return None
+    y = result.selected_intermediaries
+    out = {
+        "profit": result.platform_profit,
+        "farmer_welfare": result.farmer_welfare,
+        "intermediary_welfare": result.intermediary_welfare,
+        "cost": result.expected_intermediary_cost,
+        "integral": y is not None,
+        "matched": None if y is None else sorted(y),
+    }
+    if y is not None:
+        fixed = sum(sigma[t] for t in y)
+        out.update(n_trucks=len(y), fixed_cost=fixed,
+                   routing_cost=routing[len(y)] - len(y) * truck_fixed_cost)
+    return out
+
+
+def relationships(instance: Instance, matched: list[str] | None, routes) -> dict[str, Any]:
+    """Section 7 (f): status-quo relationships kept by y* and by the best route assignment."""
+    q = {f.id: f.quantity for f in instance.farmers}
+    home = {f.id: f.intermediary_id for f in instance.farmers}
+    total_f, total_q = len(q), sum(q.values())
+    if matched is None:
+        return {"available": False}
+    m = set(matched)
+    out = {
+        "available": True,
+        "share_farmers_home_matched": sum(home[f] in m for f in q) / total_f,
+        "share_tons_home_matched": sum(q[f] for f in q if home[f] in m) / total_q,
+    }
+    if routes is None or len(routes) != len(matched):
+        out["assignment"] = None
+        return out
+    ids = sorted(matched)
+    kept_f = np.array([[sum(home[f.id] == t for f in r.farmers) for t in ids] for r in routes], float)
+    kept_q = np.array([[sum(f.quantity for f in r.farmers if home[f.id] == t) for t in ids]
+                       for r in routes], float)
+    # maximize farmers kept, ties broken by tons kept
+    rows, cols = linear_sum_assignment(-(kept_f + kept_q / (total_q + 1.0)))
+    rows_q, cols_q = linear_sum_assignment(-kept_q)
+    assigned = {f.id: ids[c] for r_idx, c in zip(rows, cols) for f in routes[r_idx].farmers}
+    out["assignment"] = {
+        "share_farmers_kept": kept_f[rows, cols].sum() / total_f,
+        "share_tons_kept_same_assignment": kept_q[rows, cols].sum() / total_q,
+        "share_tons_kept_max": kept_q[rows_q, cols_q].sum() / total_q,
+        "farmer_to_intermediary": assigned,
+        "tons_by_intermediary": {ids[c]: routes[r_idx].total_quantity for r_idx, c in zip(rows, cols)},
+    }
+    return out
+
+
+def run_scenario(optimizer: Optimizer, instance: Instance, n: dict[str, float],
+                 sigma: dict[str, float], scenario: tuple[float, float, float], seed: int,
+                 fruit_value: float) -> dict[str, Any]:
+    eps_bar, kappa_dev, kappa_cost = scenario
+    eps, a, n_zero = ambiguity_levels(n, eps_bar, kappa_dev)
+    total_q = sum(f.quantity for f in instance.farmers)
+    routing = optimizer.routing_cost_by_truck_count
+    tfc = instance.truck_fixed_cost
+
+    t0 = time.perf_counter()
+    bnb = optimizer.solve(options("paper_bnb", seed), epsilons=eps)
+    bnb_time = time.perf_counter() - t0
+    psr = bnb.platform_solve_result
+    primary = welfare(psr.primary_result, sigma, routing, tfc)
+    max_int = welfare(psr.max_intermediary_welfare_result, sigma, routing, tfc)
+    max_farm = welfare(psr.max_farmer_welfare_result, sigma, routing, tfc)
+    reference = psr.max_intermediary_welfare_result
+
+    efficient = sorted(bnb.efficient_set or [])
+    eff = {"profit": bnb.forced_lower_bound, "matched": efficient, "n_trucks": len(efficient),
+           "cost": bnb.efficient_cost}
+    if efficient:
+        eff["fixed_cost"] = sum(sigma[t] for t in efficient)
+        eff["routing_cost"] = routing[len(efficient)] - len(efficient) * tfc
+
+    t0 = time.perf_counter()
+    npm = optimizer.solve(options("npm_uncapped", seed), epsilons=eps)
+    npm_time = time.perf_counter() - t0
+    npm_result = npm.platform_solve_result
+
+    y_star = None if reference is None else reference.selected_intermediaries
+    routes = None
+    if y_star is not None:
+        matching = getattr(optimizer, "routing_matching_by_truck_count", {}).get(len(y_star))
+        routes = None if matching is None else matching.routes
+    rel = relationships(instance, None if y_star is None else sorted(y_star), routes)
+    vrp_ok = all(v.get("proven_optimal") for v in bnb.vrp_solves)
+
+    intermediaries = {
+        t: {
+            "n": n[t], "eps": eps[t], "rho": n[t] + min(eps[t], total_q - n[t]), "sigma": sigma[t],
+            "in_opt": None if primary["matched"] is None else t in primary["matched"],
+            "in_eff": t in efficient,
+            "profit_reference": None if reference is None else reference.intermediary_profits[t],
+        }
+        for t in n
+    }
+    return {
+        "scenario": {"eps_bar": eps_bar, "kappa_dev": kappa_dev, "kappa_cost": kappa_cost},
+        "shift_a": a, "n_eps_zero": n_zero,
+        "status": bnb.termination, "nodes": bnb.total_oracle_calls, "time": bnb_time,
+        "rel_gap": bnb.rel_gap, "vrp_mode": VRP_MODE, "vrp_all_proven_optimal": vrp_ok,
+        "lp_fallbacks": [dict(r) for r in bnb.lp_fallbacks],
+        "opt": primary, "max_intermediary_welfare": max_int, "max_farmer_welfare": max_farm,
+        # over optimal solutions (Pi = Pi*): W_T max at the max-intermediary-welfare solution,
+        # W_F max at the max-farmer-welfare one; the mins are the other solution's values
+        "welfare_bounds": None if max_int is None or max_farm is None else {
+            "WF_min": max_int["farmer_welfare"], "WF_max": max_farm["farmer_welfare"],
+            "WT_min": max_farm["intermediary_welfare"], "WT_max": max_int["intermediary_welfare"],
+        },
+        "eff": eff,
+        "npm": {"profit": None if npm_result is None else npm_result.platform_profit,
+                "k": npm.npm_k, "time": npm_time, "status": npm.termination,
+                "matched": None if npm_result is None or npm_result.selected_intermediaries is None
+                else sorted(npm_result.selected_intermediaries)},
+        "relationships": {k: v for k, v in rel.items() if k != "assignment"} | {
+            "assignment": None if rel.get("assignment") is None else
+            {k: v for k, v in rel["assignment"].items() if k != "farmer_to_intermediary"}},
+        "intermediaries": intermediaries,
+        "farmers": None if reference is None else {
+            f.id: {"payment_reference": reference.farmer_payments[f.id],
+                   "assigned": None if rel.get("assignment") is None
+                   else rel["assignment"]["farmer_to_intermediary"].get(f.id)}
+            for f in instance.farmers},
+        "fruit_value": fruit_value,
+    }
+
+
+# ---------------------------------------------------------------------------------------- main
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("index", nargs="?", type=int, help="instance index in sorted order")
+    parser.add_argument("--describe", nargs="+", metavar="INSTANCE",
+                        help="print eps_t and sigma_t(kappa_cost) under four scenarios")
+    parser.add_argument("--scenarios", type=int, default=None,
+                        help="solve only the first N scenarios (smoke tests)")
+    args = parser.parse_args()
+    if args.describe:
+        describe(args.describe)
+        return
+
+    paths = sorted(INSTANCE_DIR.glob("c*_d*.yaml"))
+    if len(paths) != 714:
+        raise SystemExit(f"expected 714 instances in {INSTANCE_DIR}, found {len(paths)}")
+    path = paths[args.index]
+    name = path.stem
+    with GRAPH_PATH.open("rb") as file:
+        road_graph = RoadGraph(pickle.load(file))
+    instance, prov = load_instance(path, road_graph)
+    if prov["generator_version"] != build_instances.GENERATOR_VERSION:
+        raise SystemExit(f"{name} is generator version {prov['generator_version']}, "
+                         f"code is {build_instances.GENERATOR_VERSION}")
+
+    n = {t: float(q) for t, q in status_quo_quantities_for_method(instance, HIST_SET_METHOD).items()}
+    sigma = build_instances.fixed_costs(instance, prov)
+    fruit_value = instance.fruit_price_per_ton * sum(f.quantity for f in instance.farmers)
+    seed = int(np.random.SeedSequence([build_instances.MASTER_SEED, 1, args.index])
+               .generate_state(1, dtype=np.uint32)[0])
+
+    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+    save_path = RESULTS_DIR / f"{name}.json.gz"
+    done = []
+    if save_path.is_file():
+        with gzip.open(save_path, "rt", encoding="utf-8") as file:
+            done = json.load(file)["runs"]
+        print(f"Resuming {name}: {len(done)} scenarios already saved")
+    done_keys = {tuple(r["scenario"].values()) for r in done}
+
+    t0 = time.perf_counter()
+    optimizer = Optimizer(instance=instance, params=OptimizerParams(
+        het_costs={t: s - instance.truck_fixed_cost for t, s in sigma.items()},
+        backend="gurobi", vrp_mode=VRP_MODE, vrp_time_limit_seconds=VRP_TIME_LIMIT_SECONDS,
+        vrp_mip_gap=VRP_MIP_GAP, threads=utils.get_solver_threads(), verbose=False))
+    setup_time = time.perf_counter() - t0
+    vrp_log = [dict(v) for v in optimizer.vrp_solver.solve_log]
+
+    payload = utils.JobPayload(
+        schema_version=SCHEMA_VERSION,
+        experiment=EXPERIMENT,
+        environment=utils.runtime_environment(),
+        constants={
+            "eps_bars": EPS_BARS, "kappa_devs": KAPPA_DEVS, "kappa_costs": KAPPA_COSTS,
+            "hist_set_method": HIST_SET_METHOD, "vrp_mode": VRP_MODE, "vrp_mip_gap": VRP_MIP_GAP,
+            "vrp_time_limit_seconds": VRP_TIME_LIMIT_SECONDS, "bnb_gap": BNB_GAP,
+            "bisection_tol": BISECTION_TOL, "eps_snap_tol": EPS_SNAP_TOL,
+            "generator_version": build_instances.GENERATOR_VERSION,
+            "fixed_cost_rule": prov["rules"]["fixed_cost"],
+        },
+        instance={
+            "name": name, "index": args.index, "cycle": prov["cycle"], "day": prov["day"],
+            "source_day": prov["source_day"], "seed": seed,
+            "price_per_ton": instance.fruit_price_per_ton, "fruit_value": fruit_value,
+            "n_farmers": len(instance.farmers), "tons": sum(f.quantity for f in instance.farmers),
+            "truck_fixed_cost": instance.truck_fixed_cost,
+            "n": n, "sigma": sigma,
+            "farmers": {f.id: {"q": f.quantity, "home": f.intermediary_id,
+                               "paved_to_mill": instance.paved_to_mill.get(f.id),
+                               "dirt_to_mill": instance.dirt_to_mill.get(f.id)}
+                        for f in instance.farmers},
+            "routing_cost_by_truck_count": {str(k): v for k, v in
+                                            optimizer.routing_cost_by_truck_count.items()},
+            "setup_time": setup_time, "vrp_solves": vrp_log,
+        },
+    )
+    for run in done:
+        payload.add_run(run)
+
+    scenarios = SCENARIOS[: args.scenarios] if args.scenarios else SCENARIOS
+    current_kappa_cost = None
+    for scenario in scenarios:
+        if scenario in done_keys:
+            continue
+        kappa_cost = scenario[2]
+        if kappa_cost != current_kappa_cost:
+            sigma_k = spread_costs(sigma, kappa_cost)
+            optimizer.set_het_costs({t: s - instance.truck_fixed_cost for t, s in sigma_k.items()})
+            current_kappa_cost = kappa_cost
+        record = run_scenario(optimizer, instance, n, sigma_k, scenario, seed, fruit_value)
+        payload.add_run(record)
+        payload.save(save_path)
+        print(f"{name} eps {scenario[0]:g} dev {scenario[1]:g} cost {scenario[2]:g}: "
+              f"{record['status']}, {record['time']:.1f} s, Pi* {record['opt']['profit']:,.0f}, "
+              f"Pi_NPM {record['npm']['profit']:,.0f}, Pi_eff {record['eff']['profit']:,.0f}",
+              flush=True)
+    print(f"{name}: setup {setup_time:.0f} s, {payload.n_runs} scenarios saved to {save_path}")
+
+
+if __name__ == "__main__":
+    main()

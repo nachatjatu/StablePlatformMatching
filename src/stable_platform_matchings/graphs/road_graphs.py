@@ -24,7 +24,7 @@ class RoadGraph:
         subgraph (nx.MultiDiGraph): the road subgraph spanning the given stops, 
             computed via a minimum-spanning-tree/Steiner-tree approximation. 
     """
-    DIRT_FACTOR = 4
+    DIRT_FACTOR = 10320 / 2625 # dirt = 10320 Rp/km, paved = 2625 Rp/km
     MAPPING_SURFACES = {
         None: "dirt",  # assume dirt by default
         "path": "dirt",
