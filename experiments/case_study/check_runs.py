@@ -64,7 +64,7 @@ def main() -> None:
             # C1
             if npm is None or eff is None:
                 violations["C1"].append(f"{key}: missing Pi_NPM or Pi_eff")
-            elif not (opt >= npm - tol and npm >= eff - 1e-9 * V):
+            elif not (opt >= npm - tol and npm >= eff - tol):
                 violations["C1"].append(f"{key}: Pi* {opt:.0f}, NPM {npm:.0f}, eff {eff:.0f}")
 
             # C2
