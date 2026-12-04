@@ -13,6 +13,10 @@
 #   batch 2 (cycles 11-20):        sbatch --array=154-293%40 experiments/case_study/run_case_study.sbatch
 #   batch 3 / 4 / 5:               294-433, 434-573, 574-713
 #   smoke test (3 instances):      sbatch --array=0,3,140 experiments/case_study/run_case_study.sbatch
+# Arguments after the script name are passed to run_case_study.py, e.g. the 12-intermediary variant
+# (instances from experiments/case_study/drop_inactive.py), throttled to 20 tasks at a time:
+#   sbatch --array=0-713%20 experiments/case_study/run_case_study.sbatch \
+#          --instances data/case_study_instances_12 --results results/case_study_12
 
 ml gurobi/11.0.2
 ml python/3.12
@@ -38,4 +42,4 @@ export GUROBI_THREADS=$SLURM_CPUS_PER_TASK
 export PYTHONUNBUFFERED=1
 export PYTHONHASHSEED=0
 
-python3 experiments/case_study/run_case_study.py $SLURM_ARRAY_TASK_ID
+python3 experiments/case_study/run_case_study.py $SLURM_ARRAY_TASK_ID "$@"

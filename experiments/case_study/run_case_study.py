@@ -152,7 +152,13 @@ def options(strategy: str, seed: int) -> SolverOptions:
 
 def welfare(result: Any, sigma: dict[str, float], routing: dict[int, float],
             truck_fixed_cost: float) -> dict[str, Any] | None:
-    """Profit, welfare and transport cost of one solution, with the fixed/routing split."""
+    """Profit, welfare and transport cost of one solution, with the fixed/routing split.
+
+    routing[k] (the VRP cost for k trucks) includes k * F, and each sigma_t also includes F. The
+    split moves F out of the routing cost and into the fixed cost, so nothing is counted twice:
+    fixed_cost = sum of sigma_t over y, routing_cost = routing[k] - k * F (travel only), and
+    fixed_cost + routing_cost = cost, the solver's sum of het_t + routing[k].
+    """
     if result is None:
         return None
     y = result.selected_intermediaries
@@ -255,6 +261,9 @@ def run_scenario(optimizer: Optimizer, instance: Instance, n: dict[str, float],
     return {
         "scenario": {"eps_bar": eps_bar, "kappa_dev": kappa_dev, "kappa_cost": kappa_cost},
         "shift_a": a, "n_eps_zero": n_zero,
+        # "nodes" is a misnomer kept for the saved files: it is Optimizer.total_oracle_calls, the
+        # min-cost oracle calls (branch initialization and column-generation pricing on the root
+        # and left branches, plus the final stabilization), not the number of B&B nodes
         "status": bnb.termination, "nodes": bnb.total_oracle_calls, "time": bnb_time,
         "rel_gap": bnb.rel_gap, "vrp_mode": VRP_MODE, "vrp_all_proven_optimal": vrp_ok,
         "lp_fallbacks": [dict(r) for r in bnb.lp_fallbacks],
@@ -286,13 +295,20 @@ def run_scenario(optimizer: Optimizer, instance: Instance, n: dict[str, float],
 # ---------------------------------------------------------------------------------------- main
 
 def main() -> None:
+    global INSTANCE_DIR, RESULTS_DIR
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("index", nargs="?", type=int, help="instance index in sorted order")
     parser.add_argument("--describe", nargs="+", metavar="INSTANCE",
                         help="print eps_t and sigma_t(kappa_cost) under four scenarios")
     parser.add_argument("--scenarios", type=int, default=None,
                         help="solve only the first N scenarios (smoke tests)")
+    parser.add_argument("--instances", type=Path, default=None,
+                        help=f"instance directory (default {INSTANCE_DIR}); e.g. data/case_study_instances_12")
+    parser.add_argument("--results", type=Path, default=None,
+                        help=f"results directory (default {RESULTS_DIR}); e.g. results/case_study_12")
     args = parser.parse_args()
+    INSTANCE_DIR = args.instances or INSTANCE_DIR
+    RESULTS_DIR = args.results or RESULTS_DIR
     if args.describe:
         describe(args.describe)
         return
@@ -324,9 +340,20 @@ def main() -> None:
         print(f"Resuming {name}: {len(done)} scenarios already saved")
     done_keys = {tuple(r["scenario"].values()) for r in done}
 
+    # Fixed-cost accounting. sigma_t is t's TOTAL fixed cost and already includes the truck fixed
+    # cost F = instance.truck_fixed_cost (build_instances.fixed_costs). The library splits it in
+    # two: every route's cost starts at F (Route.calculate_route_tree_cost, and the VRP objective
+    # adds F per truck used), and het_costs holds only the part on top of F. So we pass
+    # het_t = sigma_t - F; passing sigma_t would charge F twice. Every cost the library forms is
+    # then sum of sigma_t + travel: the matching's cost (routing_cost_by_truck_count[k] + sum het),
+    # a deviating intermediary's route (route cost - het), and NPM's priority (F + het). het_t can
+    # be negative (sigma_t < F, e.g. near the mill or at kappa_cost > 1); only the total sigma_t
+    # must be positive (OptimizerParams.validate, spread_costs). The het_costs set here are for
+    # kappa_cost = 1 and only matter for setup (the VRPs do not depend on them); each kappa_cost
+    # block resets them below.
     t0 = time.perf_counter()
     optimizer = Optimizer(instance=instance, params=OptimizerParams(
-        het_costs={t: s - instance.truck_fixed_cost for t, s in sigma.items()},
+        het_costs={t: s - instance.truck_fixed_cost for t, s in sigma.items()},  # het_t = sigma_t - F
         backend="gurobi", vrp_mode=VRP_MODE, vrp_time_limit_seconds=VRP_TIME_LIMIT_SECONDS,
         vrp_mip_gap=VRP_MIP_GAP, threads=utils.get_solver_threads(), verbose=False))
     setup_time = time.perf_counter() - t0
@@ -343,6 +370,8 @@ def main() -> None:
             "bisection_tol": BISECTION_TOL, "eps_snap_tol": EPS_SNAP_TOL,
             "generator_version": build_instances.GENERATOR_VERSION,
             "fixed_cost_rule": prov["rules"]["fixed_cost"],
+            "instance_dir": str(INSTANCE_DIR),
+            "variant": prov.get("variant"),
         },
         instance={
             "name": name, "index": args.index, "cycle": prov["cycle"], "day": prov["day"],
@@ -371,6 +400,7 @@ def main() -> None:
         kappa_cost = scenario[2]
         if kappa_cost != current_kappa_cost:
             sigma_k = spread_costs(sigma, kappa_cost)
+            # het_t = sigma_t(kappa_cost) - F, as above; the cached VRP routing costs are kept
             optimizer.set_het_costs({t: s - instance.truck_fixed_cost for t, s in sigma_k.items()})
             current_kappa_cost = kappa_cost
         record = run_scenario(optimizer, instance, n, sigma_k, scenario, seed, fruit_value)

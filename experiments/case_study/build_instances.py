@@ -231,6 +231,11 @@ def fixed_costs(instance, provenance: dict) -> dict[str, float]:
     sigma_t = truck fixed cost + 2 * travel_t + nu_t for a loaded Instance (no graph needed). Uses
     the instance's own truck fixed cost, so sigma_t and the routing costs share one constant, and
     refuses if the stored travel costs were computed with other unit costs than the current ones.
+
+    The result is the TOTAL fixed cost, including F = truck fixed cost. The optimizer's routes
+    already charge F per truck, so the runner passes het_costs = sigma_t - F (run_case_study.py).
+    F is read from the code's constant, not from the instance file: changing
+    Instance.TRUCK_FIXED_COST changes sigma_t too (the runs record the F they used).
     """
     if provenance["travel_cost_constants"] != travel_cost_constants():
         raise ValueError(f"travel costs stored with {provenance['travel_cost_constants']}, "
