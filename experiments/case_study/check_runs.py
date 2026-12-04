@@ -2,14 +2,14 @@
 Checks C1-C6 of the case-study protocol (Section 8) on results/case_study/*.json.gz, plus failed
 runs, integrality, LP fallbacks, times and the inefficiency counts of Section 7.
 
-    C1  Pi* >= Pi_NPM >= Pi_eff
+    C1  Pi* >= Pi_NPM >= Pi_eff, and the same for capped NPM (schema 2)
     C2  V = Pi + W_F + W_T + C for the reference solution and the two welfare-range solutions
         (and each of them attains Pi*)
     C3  W_F min <= max, W_T min <= max; unmatched intermediaries have pi_t = 0
     C4  mean eps_t = eps_bar; with kappa_dev = 1 every eps_t = eps_bar
     C5  Pi* nonincreasing in eps_bar, for every instance and (kappa_dev, kappa_cost)
     C6  exact oracle, every VRP proven optimal, every B&B proven optimal (no early stop or time
-        limit), every NPM run complete
+        limit), every NPM run (uncapped and capped) complete
 
 Tolerances: profits compare up to the B&B's pruning tolerance (1 Rp) plus 1e-9 V (plus 1 Rp for
 the welfare reoptimizations, which keep profit >= Pi* - 1 Rp); identities
@@ -66,6 +66,14 @@ def main() -> None:
                 violations["C1"].append(f"{key}: missing Pi_NPM or Pi_eff")
             elif not (opt >= npm - tol and npm >= eff - tol):
                 violations["C1"].append(f"{key}: Pi* {opt:.0f}, NPM {npm:.0f}, eff {eff:.0f}")
+            if "npm_capped" in r:  # schema 2
+                npm_c = r["npm_capped"]["profit"]
+                if npm_c is None or eff is None:
+                    violations["C1"].append(f"{key}: missing Pi_NPM (capped)")
+                elif not (opt >= npm_c - tol and npm_c >= eff - tol):
+                    violations["C1"].append(f"{key}: Pi* {opt:.0f}, NPM capped {npm_c:.0f}, eff {eff:.0f}")
+            else:
+                counts["runs without npm_capped (schema 1)"] += 1
 
             # C2
             for label in ("opt", "max_intermediary_welfare", "max_farmer_welfare"):
@@ -106,6 +114,8 @@ def main() -> None:
                 violations["C6"].append(f"{key}: B&B status {r['status']}")
             if r["npm"]["status"] != "complete":
                 violations["C6"].append(f"{key}: NPM status {r['npm']['status']}")
+            if "npm_capped" in r and r["npm_capped"]["status"] != "complete":
+                violations["C6"].append(f"{key}: NPM capped status {r['npm_capped']['status']}")
 
             counts["lp fallbacks"] += len(r["lp_fallbacks"])
             counts["B&B " + r["status"]] += 1

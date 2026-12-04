@@ -13,12 +13,16 @@ Scenario (eps_bar, kappa_dev, kappa_cost), Section 5:
             cost is <= 0. sigma_t = truck fixed cost + 2 * road travel cost + nu_t (build_instances)
     rho_t   n_t + min(eps_t, sum_f q_f - n_t)
 
-Each scenario is solved twice on one Optimizer (the exact VRPs, one per fleet size, are solved once
+Each scenario is solved three times on one Optimizer (the exact VRPs, one per fleet size, are solved once
 at setup and reused across the 144 scenarios):
     paper_bnb     exact B&B to proven optimality (no early stop), no time limit: Pi*, y*, the welfare reoptimizations
                   (max intermediary welfare = the reference solution; max farmer welfare), and
                   the root's minimum-cost matching y_eff with Pi_eff (Section 7 a-d)
-    npm_uncapped  network-prioritized matching: Pi_NPM, its k, its time (Section 7 e)
+    npm_uncapped  network-prioritized matching: Pi_NPM, its k, its time (Section 7 e); priority
+                  sigma_t / (n_t + eps_t)
+    npm_capped    the same with priority sigma_t / min(K, n_t + eps_t), K = truck capacity: one truck
+                  carries at most K, so deviation potential above K does not raise the priority
+                  (added Dec 3 2026, schema 2; saved as "npm_capped")
 Relationships kept (Section 7 f): shares of farmers and tons whose status-quo intermediary is in
 y*, and the best assignment of y*'s VRP routes to y*'s intermediaries (max farmers kept, and
 separately max tons kept). The reference solution's tons per intermediary and each farmer's
@@ -53,7 +57,7 @@ import stable_platform_matchings.experiments.utils as utils
 import build_instances  # same folder: fixed_costs, GENERATOR_VERSION
 
 EXPERIMENT = "case_study"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2  # 2: adds npm_capped
 INSTANCE_DIR = Path("data/case_study_instances")
 GRAPH_PATH = Path("data/graph_0-14960_00_new.pickle")
 RESULTS_DIR = Path("results") / EXPERIMENT
@@ -241,6 +245,11 @@ def run_scenario(optimizer: Optimizer, instance: Instance, n: dict[str, float],
     npm_time = time.perf_counter() - t0
     npm_result = npm.platform_solve_result
 
+    t0 = time.perf_counter()
+    npm_c = optimizer.solve(options("npm_capped", seed), epsilons=eps)
+    npm_c_time = time.perf_counter() - t0
+    npm_c_result = npm_c.platform_solve_result
+
     y_star = None if reference is None else reference.selected_intermediaries
     routes = None
     if y_star is not None:
@@ -279,6 +288,10 @@ def run_scenario(optimizer: Optimizer, instance: Instance, n: dict[str, float],
                 "k": npm.npm_k, "time": npm_time, "status": npm.termination,
                 "matched": None if npm_result is None or npm_result.selected_intermediaries is None
                 else sorted(npm_result.selected_intermediaries)},
+        "npm_capped": {"profit": None if npm_c_result is None else npm_c_result.platform_profit,
+                       "k": npm_c.npm_k, "time": npm_c_time, "status": npm_c.termination,
+                       "matched": None if npm_c_result is None or npm_c_result.selected_intermediaries is None
+                       else sorted(npm_c_result.selected_intermediaries)},
         "relationships": {k: v for k, v in rel.items() if k != "assignment"} | {
             "assignment": None if rel.get("assignment") is None else
             {k: v for k, v in rel["assignment"].items() if k != "farmer_to_intermediary"}},
@@ -336,7 +349,11 @@ def main() -> None:
     done = []
     if save_path.is_file():
         with gzip.open(save_path, "rt", encoding="utf-8") as file:
-            done = json.load(file)["runs"]
+            saved = json.load(file)
+        if saved.get("schema_version") != SCHEMA_VERSION:
+            raise SystemExit(f"{save_path} is schema {saved.get('schema_version')}, code is "
+                             f"{SCHEMA_VERSION}: move the old results away before rerunning")
+        done = saved["runs"]
         print(f"Resuming {name}: {len(done)} scenarios already saved")
     done_keys = {tuple(r["scenario"].values()) for r in done}
 
@@ -408,7 +425,7 @@ def main() -> None:
         payload.save(save_path)
         print(f"{name} eps {scenario[0]:g} dev {scenario[1]:g} cost {scenario[2]:g}: "
               f"{record['status']}, {record['time']:.1f} s, Pi* {record['opt']['profit']:,.0f}, "
-              f"Pi_NPM {record['npm']['profit']:,.0f}, Pi_eff {record['eff']['profit']:,.0f}",
+              f"Pi_NPM {record['npm']['profit']:,.0f}, Pi_NPMc {record['npm_capped']['profit']:,.0f}, Pi_eff {record['eff']['profit']:,.0f}",
               flush=True)
     print(f"{name}: setup {setup_time:.0f} s, {payload.n_runs} scenarios saved to {save_path}")
 
