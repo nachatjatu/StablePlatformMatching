@@ -4,7 +4,9 @@ The four output tables of the case-study protocol (Section 9), from results/case
     instances.csv.gz       one row per (instance, intermediary): cycle, day, source day, n_t, sigma_t,
                            travel cost, fixed-cost noise, seed
     runs.csv.gz            one row per run (instance x scenario): scenario, p, V, farmers, tons; the
-                           shift a and the number of eps_t at zero; status, nodes, time; Pi*, trucks,
+                           shift a and the number of eps_t at zero; status, oracle calls, time
+                           (one paper_bnb solve: search, final stabilization and both welfare
+                           re-solves); Pi*, trucks,
                            fixed and routing cost; the four welfare bounds and the reference solution's
                            welfare; Pi_eff with its trucks and costs; Pi_NPM, k, time; relationships
                            kept; and two derived columns, gain = (Pi* - Pi_eff) / V and
@@ -71,7 +73,8 @@ def main() -> None:
                 "price_per_ton": inst["price_per_ton"], "V": V,
                 "n_farmers": inst["n_farmers"], "tons": inst["tons"],
                 "shift_a": r["shift_a"], "n_eps_zero": r["n_eps_zero"],
-                "status": r["status"], "nodes": r["nodes"], "time": r["time"],
+                # the run files' "nodes" holds Optimizer.total_oracle_calls (see run_case_study.py)
+                "status": r["status"], "oracle_calls": r["nodes"], "time": r["time"],
                 "rel_gap": r["rel_gap"], "integral": opt["integral"],
                 "profit_opt": opt["profit"], "trucks_opt": opt.get("n_trucks"),
                 "fixed_cost_opt": opt.get("fixed_cost"), "routing_cost_opt": opt.get("routing_cost"),
@@ -84,6 +87,10 @@ def main() -> None:
                 "fixed_cost_eff": eff.get("fixed_cost"), "routing_cost_eff": eff.get("routing_cost"),
                 "cost_eff": eff["cost"],
                 "profit_npm": npm["profit"], "npm_k": npm["k"], "npm_time": npm["time"],
+                # schema 2 (npm_capped); NaN for schema-1 files
+                "profit_npm_capped": (r.get("npm_capped") or {}).get("profit"),
+                "npm_capped_k": (r.get("npm_capped") or {}).get("k"),
+                "npm_capped_time": (r.get("npm_capped") or {}).get("time"),
                 "share_farmers_home_matched": rel.get("share_farmers_home_matched"),
                 "share_tons_home_matched": rel.get("share_tons_home_matched"),
                 "share_farmers_kept": asg.get("share_farmers_kept"),
