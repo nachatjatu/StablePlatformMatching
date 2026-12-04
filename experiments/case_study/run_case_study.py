@@ -30,6 +30,12 @@ assigned intermediary come from the farmer-maximizing assignment.
 
 Usage (repo root):  python experiments/case_study/run_case_study.py INSTANCE_INDEX
                     python experiments/case_study/run_case_study.py --describe c00_d01 [...]
+                    python experiments/case_study/run_case_study.py INSTANCE_INDEX \
+                        --add-npm-capped results/archive/case_study_schema1 --results results/case_study
+Add-on mode (--add-npm-capped SRC): read a schema-1 result file from SRC, solve only capped NPM
+for each of its scenarios (same eps_t, sigma_t, seed; checked against the stored values), and
+write the file with "npm_capped" added and schema 2 to the results directory. Everything else
+in the file is copied unchanged. Rerunning resumes.
 Results: results/case_study/{instance}.json.gz, saved after every scenario; rerunning resumes.
 """
 
@@ -305,6 +311,81 @@ def run_scenario(optimizer: Optimizer, instance: Instance, n: dict[str, float],
     }
 
 
+def add_npm_capped(src_dir: Path, name: str, instance: Instance, n: dict[str, float],
+                   sigma: dict[str, float], seed: int) -> None:
+    """Add capped NPM to an existing schema-1 result file (see the module docstring)."""
+    src = src_dir / f"{name}.json.gz"
+    out = RESULTS_DIR / f"{name}.json.gz"
+    if src.resolve() == out.resolve():
+        raise SystemExit("--add-npm-capped: the source and results directories must differ")
+    if out.is_file():  # resume
+        with gzip.open(out, "rt", encoding="utf-8") as file:
+            job = json.load(file)
+        if job.get("schema_version") != SCHEMA_VERSION:
+            raise SystemExit(f"{out} is schema {job.get('schema_version')}, expected {SCHEMA_VERSION}")
+    else:
+        with gzip.open(src, "rt", encoding="utf-8") as file:
+            job = json.load(file)
+        if job.get("schema_version") != 1:
+            raise SystemExit(f"{src} is schema {job.get('schema_version')}, expected 1")
+    inst = job["instance"]
+    if job["n_runs"] != 144 or len(job["runs"]) != 144:
+        raise SystemExit(f"{src}: {job['n_runs']} of 144 scenarios")
+    if inst["seed"] != seed:
+        raise SystemExit(f"{name}: stored seed {inst['seed']} != recomputed {seed}")
+    for t in n:
+        if abs(inst["n"][t] - n[t]) > 1e-9 or abs(inst["sigma"][t] - sigma[t]) > 1e-6:
+            raise SystemExit(f"{name}: stored n or sigma for {t} differs from the instance")
+    if all("npm_capped" in r for r in job["runs"]):
+        print(f"{name}: npm_capped already in all 144 scenarios ({out})")
+        return
+
+    t0 = time.perf_counter()
+    optimizer = Optimizer(instance=instance, params=OptimizerParams(
+        het_costs={t: s - instance.truck_fixed_cost for t, s in sigma.items()},  # het_t = sigma_t - F
+        backend="gurobi", vrp_mode=VRP_MODE, vrp_time_limit_seconds=VRP_TIME_LIMIT_SECONDS,
+        vrp_mip_gap=VRP_MIP_GAP, threads=utils.get_solver_threads(), verbose=False))
+    setup_time = time.perf_counter() - t0
+    # the VRPs are re-solved here; capped NPM must see the routing costs the stored run used
+    stored_rc = {int(k): v for k, v in inst["routing_cost_by_truck_count"].items()}
+    new_rc = optimizer.routing_cost_by_truck_count
+    rc_diff = max((abs(new_rc[k] - stored_rc[k]) for k in stored_rc), default=0.0)
+    if set(new_rc) != set(stored_rc) or rc_diff > 1e-6:
+        raise SystemExit(f"{name}: re-solved routing costs differ from the stored ones "
+                         f"(max |diff| {rc_diff:.3g}, truck counts {sorted(new_rc)} vs {sorted(stored_rc)})")
+
+    job["schema_version"] = SCHEMA_VERSION
+    job["constants"]["npm_capped_added"] = {
+        "source": str(src), "environment": utils.runtime_environment(), "setup_time": setup_time,
+        "routing_cost_max_abs_diff": rc_diff}
+    current_kappa_cost, todo = None, [r for r in job["runs"] if "npm_capped" not in r]
+    print(f"{name}: setup {setup_time:.0f} s, routing costs match the stored run; "
+          f"{len(todo)} of 144 scenarios to add", flush=True)
+    for r in todo:
+        s = r["scenario"]
+        eps, _, _ = ambiguity_levels(n, s["eps_bar"], s["kappa_dev"])
+        if s["kappa_cost"] != current_kappa_cost:
+            sigma_k = spread_costs(sigma, s["kappa_cost"])
+            optimizer.set_het_costs({t: v - instance.truck_fixed_cost for t, v in sigma_k.items()})
+            current_kappa_cost = s["kappa_cost"]
+        for t, row in r["intermediaries"].items():
+            if abs(row["eps"] - eps[t]) > 1e-9 or abs(row["sigma"] - sigma_k[t]) > 1e-6:
+                raise SystemExit(f"{name} {s}: eps or sigma for {t} differs from the stored run")
+        t0 = time.perf_counter()
+        npm_c = optimizer.solve(options("npm_capped", seed), epsilons=eps)
+        res = npm_c.platform_solve_result
+        r["npm_capped"] = {
+            "profit": None if res is None else res.platform_profit, "k": npm_c.npm_k,
+            "time": time.perf_counter() - t0, "status": npm_c.termination,
+            "matched": None if res is None or res.selected_intermediaries is None
+            else sorted(res.selected_intermediaries)}
+        utils.save_json_gz_atomic(payload=job, save_path=out)
+        print(f"{name} eps {s['eps_bar']:g} dev {s['kappa_dev']:g} cost {s['kappa_cost']:g}: "
+              f"Pi* {r['opt']['profit']:,.0f}, Pi_NPM {r['npm']['profit']:,.0f}, "
+              f"Pi_NPMc {r['npm_capped']['profit']:,.0f}, Pi_eff {r['eff']['profit']:,.0f}", flush=True)
+    print(f"{name}: npm_capped added to all 144 scenarios, saved to {out}")
+
+
 # ---------------------------------------------------------------------------------------- main
 
 def main() -> None:
@@ -319,6 +400,8 @@ def main() -> None:
                         help=f"instance directory (default {INSTANCE_DIR}); e.g. data/case_study_instances_12")
     parser.add_argument("--results", type=Path, default=None,
                         help=f"results directory (default {RESULTS_DIR}); e.g. results/case_study_12")
+    parser.add_argument("--add-npm-capped", type=Path, default=None, metavar="SRC_DIR",
+                        help="add capped NPM to the schema-1 result files in SRC_DIR (see docstring)")
     args = parser.parse_args()
     INSTANCE_DIR = args.instances or INSTANCE_DIR
     RESULTS_DIR = args.results or RESULTS_DIR
@@ -345,6 +428,9 @@ def main() -> None:
                .generate_state(1, dtype=np.uint32)[0])
 
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+    if args.add_npm_capped:
+        add_npm_capped(args.add_npm_capped, name, instance, n, sigma, seed)
+        return
     save_path = RESULTS_DIR / f"{name}.json.gz"
     done = []
     if save_path.is_file():
