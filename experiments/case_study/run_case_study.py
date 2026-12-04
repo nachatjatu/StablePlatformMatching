@@ -479,6 +479,8 @@ def main() -> None:
         instance={
             "name": name, "index": args.index, "cycle": prov["cycle"], "day": prov["day"],
             "source_day": prov["source_day"], "seed": seed,
+            # collections capped at one truck (cap_collections.py); None if nothing was capped
+            "collection_cap": (prov.get("collection_cap") or {}).get("capped"),
             "price_per_ton": instance.fruit_price_per_ton, "fruit_value": fruit_value,
             "n_farmers": len(instance.farmers), "tons": sum(f.quantity for f in instance.farmers),
             "truck_fixed_cost": instance.truck_fixed_cost,
