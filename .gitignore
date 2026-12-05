@@ -10,3 +10,8 @@ htmlcov/
 data/
 results/
 exp_4_heuristic/
+# venv may be a symlink (Sherlock), which ".venv/" does not match
+.venv
+# run logs stay on the machine that ran them (exp_14 logs are tracked)
+logs/*
+!logs/exp_14/
