@@ -133,6 +133,7 @@ class Instance:
         # store graph data
         self.graph: RoadGraph | None = None
         self.tree: nx.Graph | None = None
+        self.tree_terminals: str | None = None  # set_graph: "all" or "farmers"
         self.tree_order: list[GraphNode] = []
         self.tree_edges: list[TreeEdge] = []
         self.root_edges: dict[str, list[TreeEdge]] = {}
@@ -359,28 +360,42 @@ class Instance:
             )
         return cache[key]
 
-    def set_graph(self, graph: RoadGraph) -> None:
+    TREE_TERMINALS = ("all", "farmers")
+
+    def set_graph(self, graph: RoadGraph, tree_terminals: str = "all") -> None:
         """
         Attach a road graph and precompute tree and distance data in-place.
 
         Args:
             graph (RoadGraph): graph of road network for platform instance.
+            tree_terminals (str, optional): the entities the routing tree spans.
+                "all" (default): the mill, the farmers and the intermediary bases, and each
+                    intermediary's dist_to_mill / dirt_to_mill is measured on the tree.
+                "farmers": the mill and the farmers only. Routes start and end at the mill and
+                    visit only farmers, so the bases add nothing to routing; including them as
+                    Steiner terminals only reshapes the tree. Intermediary distances to the mill
+                    are then not computed (dist_to_mill etc. hold farmers only).
         """
+        if tree_terminals not in self.TREE_TERMINALS:
+            raise ValueError(f"tree_terminals must be one of {self.TREE_TERMINALS}, got {tree_terminals!r}")
 
         self.graph = graph
+        self.tree_terminals = tree_terminals
         self._precompute_mappings()
         self._tree_distance_cache = {}
+        if tree_terminals == "all":
+            terminal_ids = list(self.entity_id_to_graph_node.keys())
+        else:
+            terminal_ids = [self.mill.id] + [farmer.id for farmer in self.farmers]
         self.tree, list_root_edges = self.graph.build_tree(
-            list(self.entity_id_to_graph_node.keys()),
-            list(self.entity_id_to_graph_node.values()),
+            terminal_ids,
+            [self.entity_id_to_graph_node[entity_id] for entity_id in terminal_ids],
             self.mill_key,
             plot=False,
         )
 
         # create list of tree edges
-        self.root_edges = dict(
-            zip(self.entity_id_to_graph_node.keys(), list_root_edges, strict=True)
-        )
+        self.root_edges = dict(zip(terminal_ids, list_root_edges, strict=True))
 
         seen = {}
         for f_id in self.root_edges:
@@ -452,8 +467,8 @@ class Instance:
         self.dirt_to_mill = {}
         self.paved_to_mill = {}
 
-        # calculate distances to mill for each intermediary
-        for intermediary in self.intermediaries:
+        # calculate distances to mill for each intermediary (only if the tree spans their bases)
+        for intermediary in self.intermediaries if tree_terminals == "all" else []:
             intermediary_node = self.entity_id_to_graph_node[intermediary.id]
             _compute_dist_to_mill(intermediary_node, intermediary, "weight")
             _compute_dist_to_mill(intermediary_node, intermediary, "weight_dirt")
@@ -483,6 +498,7 @@ class Instance:
                 {
                     "graph": self.graph,
                     "tree": self.tree,
+                    "tree_terminals": self.tree_terminals,
                     "root_edges": self.root_edges,
                     "tree_edges": self.tree_edges,
                     "tree_order": self.tree_order,
@@ -518,6 +534,7 @@ class Instance:
         self.graph = data["graph"]
         self._tree_distance_cache = {}
         self.tree = data["tree"]
+        self.tree_terminals = data.get("tree_terminals", "all")  # older caches spanned all
         self.root_edges = data["root_edges"]
         self.tree_edges = data["tree_edges"]
         self.tree_order = data["tree_order"]
