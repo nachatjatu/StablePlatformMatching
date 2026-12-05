@@ -31,7 +31,8 @@ assigned intermediary come from the farmer-maximizing assignment.
 Usage (repo root):  python experiments/case_study/run_case_study.py INSTANCE_INDEX
                     python experiments/case_study/run_case_study.py --describe c00_d01 [...]
                     python experiments/case_study/run_case_study.py INSTANCE_INDEX \
-                        --add-npm-capped results/archive/case_study_schema1 --results results/case_study
+                        --add-npm-capped results/archive/case_study_schema1 --results results/case_study --tree all
+--tree {farmers,all}: entities the routing tree spans (TREE_TERMINALS below); default farmers.
 Add-on mode (--add-npm-capped SRC): read a schema-1 result file from SRC, solve only capped NPM
 for each of its scenarios (same eps_t, sigma_t, seed; checked against the stored values), and
 write the file with "npm_capped" added and schema 2 to the results directory. Everything else
@@ -67,6 +68,11 @@ SCHEMA_VERSION = 2  # 2: adds npm_capped
 INSTANCE_DIR = Path("data/case_study_instances")
 GRAPH_PATH = Path("data/graph_0-14960_00_new.pickle")
 RESULTS_DIR = Path("results") / EXPERIMENT
+# Entities the routing tree spans (Instance.set_graph). "farmers" = mill + farmers: routes visit only
+# farmers and sigma_t is measured on the full road graph, so intermediary bases play no role in the
+# tree. Results up to case_study_12_cap used "all" (bases included), which reshapes the tree; pass
+# --tree all to reproduce them. Recorded in every result file (constants.tree_terminals).
+TREE_TERMINALS = "farmers"
 
 EPS_BARS = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]
 KAPPA_DEVS = [0.5, 1.0, 1.5, 2.0]
@@ -121,7 +127,7 @@ def load_instance(path: Path, road_graph: RoadGraph | None) -> tuple[Instance, d
         provenance = yaml.safe_load(file)["provenance"]
     instance = Instance.from_yaml(path)
     if road_graph is not None:
-        instance.set_graph(road_graph)
+        instance.set_graph(road_graph, tree_terminals=TREE_TERMINALS)
     return instance, provenance
 
 
@@ -329,6 +335,9 @@ def add_npm_capped(src_dir: Path, name: str, instance: Instance, n: dict[str, fl
         if job.get("schema_version") != 1:
             raise SystemExit(f"{src} is schema {job.get('schema_version')}, expected 1")
     inst = job["instance"]
+    job_tree = job["constants"].get("tree_terminals", "all")
+    if job_tree != TREE_TERMINALS:
+        raise SystemExit(f"{src} was solved with tree_terminals={job_tree!r}: pass --tree {job_tree}")
     if job["n_runs"] != 144 or len(job["runs"]) != 144:
         raise SystemExit(f"{src}: {job['n_runs']} of 144 scenarios")
     if inst["seed"] != seed:
@@ -389,7 +398,7 @@ def add_npm_capped(src_dir: Path, name: str, instance: Instance, n: dict[str, fl
 # ---------------------------------------------------------------------------------------- main
 
 def main() -> None:
-    global INSTANCE_DIR, RESULTS_DIR
+    global INSTANCE_DIR, RESULTS_DIR, TREE_TERMINALS
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("index", nargs="?", type=int, help="instance index in sorted order")
     parser.add_argument("--describe", nargs="+", metavar="INSTANCE",
@@ -402,7 +411,11 @@ def main() -> None:
                         help=f"results directory (default {RESULTS_DIR}); e.g. results/case_study_12")
     parser.add_argument("--add-npm-capped", type=Path, default=None, metavar="SRC_DIR",
                         help="add capped NPM to the schema-1 result files in SRC_DIR (see docstring)")
+    parser.add_argument("--tree", choices=Instance.TREE_TERMINALS, default=TREE_TERMINALS,
+                        help=f"entities the routing tree spans (default {TREE_TERMINALS}; "
+                             "'all' reproduces results up to case_study_12_cap)")
     args = parser.parse_args()
+    TREE_TERMINALS = args.tree
     INSTANCE_DIR = args.instances or INSTANCE_DIR
     RESULTS_DIR = args.results or RESULTS_DIR
     if args.describe:
@@ -439,6 +452,10 @@ def main() -> None:
         if saved.get("schema_version") != SCHEMA_VERSION:
             raise SystemExit(f"{save_path} is schema {saved.get('schema_version')}, code is "
                              f"{SCHEMA_VERSION}: move the old results away before rerunning")
+        saved_tree = saved["constants"].get("tree_terminals", "all")  # files without it used "all"
+        if saved_tree != TREE_TERMINALS:
+            raise SystemExit(f"{save_path} was solved with tree_terminals={saved_tree!r}, this run "
+                             f"uses {TREE_TERMINALS!r}: use another --results directory")
         done = saved["runs"]
         print(f"Resuming {name}: {len(done)} scenarios already saved")
     done_keys = {tuple(r["scenario"].values()) for r in done}
@@ -474,6 +491,7 @@ def main() -> None:
             "generator_version": build_instances.GENERATOR_VERSION,
             "fixed_cost_rule": prov["rules"]["fixed_cost"],
             "instance_dir": str(INSTANCE_DIR),
+            "tree_terminals": TREE_TERMINALS,
             "variant": prov.get("variant"),
         },
         instance={

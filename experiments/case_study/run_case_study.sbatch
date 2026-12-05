@@ -17,7 +17,14 @@
 # (instances from experiments/case_study/drop_inactive.py), throttled to 20 tasks at a time:
 #   sbatch --array=0-713%20 experiments/case_study/run_case_study.sbatch \
 #          --instances data/case_study_instances_12 --results results/case_study_12
+# The routing tree spans the mill and farmers only (--tree farmers, the default). Runs up to
+# results/case_study_12_cap spanned the intermediary bases too; add --tree all to reproduce them.
+# Main run (12 intermediaries, capped, farmer-only tree):
+#   sbatch --array=0-713%20 experiments/case_study/run_case_study.sbatch \
+#          --instances data/case_study_instances_12_cap --results results/case_study_12_cap_farmtree
 
+# Licence setup only (Sherlock's token server). The solver is gurobipy 12.0.3 from the venv
+# (requirements.txt); every result file records gurobi_library_version = 12.0.3.
 ml gurobi/11.0.2
 ml python/3.12
 ml py-numpy/2.2.6
