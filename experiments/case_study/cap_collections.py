@@ -7,10 +7,10 @@ exceed one truck (K = 9 t), which never happens in the observed data: the data b
 exceeds the truck's capacity to (capacity - 0.01) t. This script applies the same rule to the
 noised collections:
 
-    if n_t > K:   q_f <- max(0.1, floor(10 * floor(100 * q_f * s) / 100) / 10),   s = (K - 0.01) / n_t
+    if n_t > K:   q_f <- max(0.1, floor(10 * q_f * s) / 10),   s = (K - 0.01) / n_t
 
-for every farmer f of t (first floored to 0.01 t, then to 0.1 t, as in the builder; the 0.1 t floor
-keeps every quantity positive, as the noise rule does). Everything else is copied unchanged: the
+for every farmer f of t: scaled, then rounded down to 0.1 t (the builder floors to 0.01 t and then to
+0.1 t, which is the same thing), with a minimum of 0.1 t, as in the noise rule. Everything else is copied unchanged: the
 same farmers, permutations, noise draws and fixed costs, and collections at or below K keep their
 quantities exactly, so instances without such a collection are byte-identical to the source.
 Each capped file records the rule, the load and scale factor of each capped collection, and the
@@ -40,7 +40,7 @@ import yaml
 
 N_INSTANCES = 714
 MIN_QUANTITY = 0.1
-RULE = ("if n_t > K: q_f <- max(0.1, floor(10 * floor(100 * q_f * s) / 100) / 10), s = (K - 0.01) / n_t "
+RULE = ("if n_t > K: q_f <- max(0.1, floor(10 * q_f * s) / 10), s = (K - 0.01) / n_t "
         "(the observed data builder's rescaling, AllDatesInstances/build_all_instances.py)")
 
 
@@ -69,7 +69,7 @@ def cap_instance(inst: dict) -> dict | None:
         for f in inst["farmers"]:
             if f["intermediary_id"] == t:
                 before[f["farmer_id"]] = f["quantity"]
-                f["quantity"] = max(MIN_QUANTITY, floor_to(floor_to(f["quantity"] * s, 100), 10))
+                f["quantity"] = max(MIN_QUANTITY, floor_to(f["quantity"] * s, 10))
         after = sum(f["quantity"] for f in inst["farmers"] if f["intermediary_id"] == t)
         if after > capacity[t] + 1e-9:
             raise ValueError(f"{inst['instance_id']}: {t} still carries {after:.2f} t after capping")
