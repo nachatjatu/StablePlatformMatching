@@ -20,12 +20,15 @@ A run is identified by (instance, eps_bar, kappa_dev, kappa_cost). Money in Rp, 
 The reference solution is the optimal solution with the largest intermediary welfare. The code
 version (git commit of the runs) is written to tables/README.txt.
 
-Run from the repo root:  python experiments/case_study/build_tables.py
-Output:                  results/case_study_tables/
+Run from the repo root:  python experiments/case_study/build_tables.py [--results DIR] [--out DIR]
+Output:                  results/case_study_tables/ (default)
+12-intermediary variant: python experiments/case_study/build_tables.py \
+                             --results results/case_study_12 --out results/case_study_12_tables
 """
 
 from __future__ import annotations
 
+import argparse
 import gzip
 import json
 from pathlib import Path
@@ -37,11 +40,16 @@ OUT = Path("results/case_study_tables")
 
 
 def main() -> None:
-    files = sorted(RESULTS.glob("c*_d*.json.gz"))
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--results", type=Path, default=RESULTS, help=f"result files (default {RESULTS})")
+    parser.add_argument("--out", type=Path, default=OUT, help=f"output directory (default {OUT})")
+    args = parser.parse_args()
+    results, out = args.results, args.out
+    files = sorted(results.glob("c*_d*.json.gz"))
     if len(files) != 714:
         print(f"warning: {len(files)} result files, expected 714")
     inst_rows, run_rows, int_rows, farm_rows = [], [], [], []
-    commits, rules = set(), set()
+    commits, addon_commits, rules = set(), set(), set()
 
     for path in files:
         with gzip.open(path, "rt", encoding="utf-8") as file:
@@ -49,6 +57,9 @@ def main() -> None:
         inst = job["instance"]
         name, cycle, day = inst["name"], inst["cycle"], inst["day"]
         commits.add(job["environment"]["git"]["commit"])
+        added = job["constants"].get("npm_capped_added")
+        if added:
+            addon_commits.add(added["environment"]["git"]["commit"])
         rules.add(job["constants"]["fixed_cost_rule"])
         for t, n in inst["n"].items():
             inst_rows.append({
@@ -115,16 +126,19 @@ def main() -> None:
                     "paved_to_mill": info["paved_to_mill"], "dirt_to_mill": info["dirt_to_mill"],
                 })
 
-    OUT.mkdir(parents=True, exist_ok=True)
+    out.mkdir(parents=True, exist_ok=True)
     for name, rows in [("instances", inst_rows), ("runs", run_rows),
                        ("intermediaries", int_rows), ("farmers", farm_rows)]:
         df = pd.DataFrame(rows)
-        df.to_csv(OUT / f"{name}.csv.gz", index=False, compression="gzip")
+        df.to_csv(out / f"{name}.csv.gz", index=False, compression="gzip")
         print(f"{name}: {len(df):,} rows")
-    (OUT / "README.txt").write_text(
+    addon = (f"Capped NPM added afterwards (--add-npm-capped) by commit(s): {', '.join(sorted(addon_commits))}\n"
+             if addon_commits else "")
+    (out / "README.txt").write_text(
         "Case-study tables (protocol v1, Section 9), built by experiments/case_study/build_tables.py\n"
-        f"from {len(files)} files in {RESULTS}.\n"
+        f"from {len(files)} files in {results}.\n"
         f"Runs produced by commit(s): {', '.join(sorted(commits))}\n"
+        f"{addon}"
         f"Fixed-cost rule: {' | '.join(sorted(rules))}\n")
 
 

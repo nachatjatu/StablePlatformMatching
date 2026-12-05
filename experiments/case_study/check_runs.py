@@ -134,7 +134,7 @@ def main() -> None:
 
     q = lambda a: " / ".join(f"{x:.1f}" for x in np.percentile(a, [50, 90, 99, 100]))
     print(f"{len(files)} instances, {n_runs} runs")
-    print(f"setup (VRPs) per instance, s:  {' / '.join(f'{x:.0f}' for x in setup)}")
+    print(f"setup (VRPs) per instance, s (p50 / p90 / p99 / max): {q(setup)}")
     print(f"B&B time per run, s   (p50 / p90 / p99 / max): {q(times)}")
     print(f"NPM time per run, s   (p50 / p90 / p99 / max): {q(npm_times)}")
     for k in sorted(counts):
