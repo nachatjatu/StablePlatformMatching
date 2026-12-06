@@ -12,6 +12,8 @@ minimum-cost matching.
 2. Strategy agreement. The exact strategies (paper_bnb, paper_bnb_random, lagrangian_bnp,
    enumeration) find the same optimal profit; the heuristics (efficient, npm_capped,
    npm_uncapped) find feasible matchings, so no more than it.
+3. The min-cost oracle considers fleets smaller than the cheapest fleet, and larger ones
+   (solved on demand).
 
 Money is compared with an absolute tolerance of 1e-7 of the fruit value V.
 
@@ -149,13 +151,47 @@ def test_fleets_smaller_than_the_cheapest_fleet():
     optimizer = Optimizer(instance=instance, params=OptimizerParams(
         het_costs=het, backend="gurobi", vrp_mode="exact", threads=1, verbose=False))
 
-    costs = optimizer.routing_cost_by_truck_count
     capacity_bound = -(-sum(f.quantity for f in instance.farmers) // instance.truck_capacity_tons)
-    assert min(costs) == capacity_bound < optimizer.min_cost_trucks  # 3 < 4 on this instance
+    # 3 < 4 on this instance
+    assert min(optimizer.routing_cost_by_truck_count) == capacity_bound < optimizer.min_cost_trucks
 
     branch = Branch(set(), set())
     assert optimizer.initialize_branch(branch)
+    solved = set(optimizer.routing_cost_by_truck_count)
+    costs = optimizer.complete_routing_costs()
+    assert solved < set(costs)  # the lower bound spared the large fleets' VRP solves
     cheapest_het = sorted(het.values())
     best_cost, best_k = min((costs[k] + sum(cheapest_het[:k]), k) for k in costs)
     assert len(branch.min_cost_set) == best_k < optimizer.min_cost_trucks
+    assert branch.min_cost == pytest.approx(best_cost, rel=1e-12)
+
+
+def test_lazy_routing_costs_find_larger_fleets():
+    """Routing costs above the cheapest fleet are solved only when a lower bound says they
+    could win. With sigma_t near 0 (het_t near -F) an extra truck costs only its travel, so
+    a fleet larger than the cheapest one can be cheapest; the oracle must find the
+    brute-force optimum."""
+    from stable_platform_matchings.domain.instance import Instance
+    from stable_platform_matchings.graphs.road_graphs import RoadGraph
+    from stable_platform_matchings.optimization.branch import Branch
+    from stable_platform_matchings.optimization.optimizer import Optimizer
+    from stable_platform_matchings.optimization.options import OptimizerParams
+
+    with GRAPH_PATH.open("rb") as file:
+        graph = RoadGraph(pickle.load(file))
+    instance = Instance.from_yaml(INSTANCE_PATH)
+    instance.set_graph(graph, tree_terminals="farmers")
+    het = {t.id: -instance.truck_fixed_cost + 1000.0 * i
+           for i, t in enumerate(instance.intermediaries)}
+    optimizer = Optimizer(instance=instance, params=OptimizerParams(
+        het_costs=het, backend="gurobi", vrp_mode="exact", threads=1, verbose=False))
+    assert max(optimizer.routing_cost_by_truck_count) == optimizer.min_cost_trucks
+
+    branch = Branch(set(), set())
+    assert optimizer.initialize_branch(branch)
+    costs = optimizer.complete_routing_costs()
+    cheapest_het = sorted(het.values())
+    best_cost, best_k = min((costs[k] + sum(cheapest_het[:k]), k) for k in costs)
+    assert best_k > optimizer.min_cost_trucks
+    assert len(branch.min_cost_set) == best_k
     assert branch.min_cost == pytest.approx(best_cost, rel=1e-12)

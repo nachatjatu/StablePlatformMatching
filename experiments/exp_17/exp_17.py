@@ -197,7 +197,8 @@ def efficient_margin(optimizer: Optimizer) -> float | None:
     """
     het = sorted(optimizer.het_costs.values())
     costs = []
-    for k, routing in optimizer.routing_cost_by_truck_count.items():
+    # every truck count: the runner-up may use a count the search never had to solve
+    for k, routing in optimizer.complete_routing_costs().items():
         if k > len(het):
             continue
         best_k = routing + sum(het[:k])

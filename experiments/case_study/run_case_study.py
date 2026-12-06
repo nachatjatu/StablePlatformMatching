@@ -13,8 +13,8 @@ Scenario (eps_bar, kappa_dev, kappa_cost), Section 5:
             cost is <= 0. sigma_t = truck fixed cost + 2 * road travel cost + nu_t (build_instances)
     rho_t   n_t + min(eps_t, sum_f q_f - n_t)
 
-Each scenario is solved three times on one Optimizer (the exact VRPs, one per fleet size, are solved once
-at setup and reused across the 144 scenarios):
+Each scenario is solved three times on one Optimizer (the exact VRPs, one per fleet size, are solved once,
+at setup or when first needed, and reused across the 144 scenarios):
     paper_bnb     exact B&B to proven optimality (no early stop), no time limit: Pi*, y*, the welfare reoptimizations
                   (max intermediary welfare = the reference solution; max farmer welfare), and
                   the root's minimum-cost matching y_eff with Pi_eff (Section 7 a-d)
@@ -358,8 +358,9 @@ def add_npm_capped(src_dir: Path, name: str, instance: Instance, n: dict[str, fl
     # the VRPs are re-solved here; capped NPM must see the routing costs the stored run used
     stored_rc = {int(k): v for k, v in inst["routing_cost_by_truck_count"].items()}
     new_rc = optimizer.routing_cost_by_truck_count
-    rc_diff = max((abs(new_rc[k] - stored_rc[k]) for k in stored_rc), default=0.0)
-    if set(new_rc) != set(stored_rc) or rc_diff > 1e-6:
+    # counts above the cheapest fleet are solved on demand, so compare the counts both have
+    rc_diff = max((abs(new_rc[k] - stored_rc[k]) for k in stored_rc if k in new_rc), default=0.0)
+    if min(new_rc) != min(stored_rc) or rc_diff > 1e-6:
         raise SystemExit(f"{name}: re-solved routing costs differ from the stored ones "
                          f"(max |diff| {rc_diff:.3g}, truck counts {sorted(new_rc)} vs {sorted(stored_rc)})")
 

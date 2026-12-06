@@ -86,7 +86,6 @@ class Optimizer:
 
     INT_TOL = 1e-9  # probability above 1 - INT_TOL counts as 1 (money tolerances: self.tol)
 
-    N_MATCHINGS = 20
     PAVED_THRESHOLD = 105000
     DIRT_THRESHOLD = 46000
 
@@ -1448,8 +1447,7 @@ class Optimizer:
             float | None: the set's cost, or None if no routing cost exists for
                 that many trucks (i.e. the oracle would reject the set).
         """
-        self._ensure_routing_costs_up_to(len(intermediary_set))
-        routing_cost = self.routing_cost_by_truck_count.get(len(intermediary_set))
+        routing_cost = self._routing_cost(len(intermediary_set))
         if routing_cost is None:
             return None
 
@@ -1515,49 +1513,65 @@ class Optimizer:
         for intermediary_id in required_intermediaries:
             del net_prizes[intermediary_id]
 
-        self._ensure_routing_costs_up_to(len_required)
-
         ordered_intermediaries = sorted(
             net_prizes.keys(), key=lambda x: net_prizes[x], reverse=True
         )
-        objs = {}
-        for n_trucks in self.routing_cost_by_truck_count:
-            n_optional_needed = n_trucks - len_required
 
-            if n_optional_needed < 0:
-                continue
-
-            if n_optional_needed > len(ordered_intermediaries):
-                continue
-
-            selected_optional = ordered_intermediaries[:n_optional_needed]
-
+        # for k trucks the best set is the forced intermediaries plus the k - len_required
+        # optional ones with the highest net prizes; its objective is the prizes minus C(k)
+        def best_set_and_prizes(n_trucks: int) -> tuple[frozenset[str], float]:
+            selected_optional = ordered_intermediaries[: n_trucks - len_required]
             prizes_sum = sum(
                 net_prizes[intermediary_id] for intermediary_id in selected_optional
             )
-
-            intermediary_set = frozenset(required_intermediaries.union(selected_optional))
-
-            objs[intermediary_set] = (
-                prizes_sum + required_prizes_sum - self.routing_cost_by_truck_count[n_trucks]
+            return (
+                frozenset(required_intermediaries.union(selected_optional)),
+                prizes_sum + required_prizes_sum,
             )
 
-        if not objs:
+        smallest_fleet = min(self.routing_cost_by_truck_count)
+        candidate_counts = range(
+            max(len_required, smallest_fleet),
+            min(self.max_fleet_size, len_required + len(ordered_intermediaries)) + 1,
+        )
+        candidates = {n_trucks: best_set_and_prizes(n_trucks) for n_trucks in candidate_counts}
+        if not candidates:
             return None
 
+        # exact objectives for the counts whose routing cost is known; an unknown count is
+        # solved only while its optimistic objective (with the lower bound on C(k)) beats
+        # the best exact objective so far, best optimistic objective first
+        objs = {
+            n_trucks: prizes - self.routing_cost_by_truck_count[n_trucks]
+            for n_trucks, (_, prizes) in candidates.items()
+            if n_trucks in self.routing_cost_by_truck_count
+        }
+        optimistic = sorted(
+            (
+                (prizes - self._routing_cost_lower_bound(n_trucks), n_trucks)
+                for n_trucks, (_, prizes) in candidates.items()
+                if n_trucks not in objs
+            ),
+            key=lambda pair: (-pair[0], pair[1]),
+        )
+        for optimistic_obj, n_trucks in optimistic:
+            if objs and optimistic_obj <= max(objs.values()):
+                break  # sorted: no remaining count can beat the best known one
+            objs[n_trucks] = candidates[n_trucks][1] - self._routing_cost(n_trucks)
+
+        # ties go to the fewest trucks
         max_obj = max(objs.values())
-        max_intermediary_set = [
-            intermediary_set for intermediary_set, obj in objs.items() if obj == max_obj
-        ]
+        best_trucks = min(n_trucks for n_trucks, obj in objs.items() if obj == max_obj)
+        best_set = candidates[best_trucks][0]
         max_cost = (
-            self.routing_cost_by_truck_count[len(max_intermediary_set[0])] + 
+            self.routing_cost_by_truck_count[best_trucks] +
             sum(
-                self.het_costs[intermediary_id] 
-                for intermediary_id in max_intermediary_set[0]
+                self.het_costs[intermediary_id]
+                for intermediary_id in best_set
             )
         )
 
-        return max_intermediary_set[0], max_obj, max_cost
+        return best_set, max_obj, max_cost
 
     def _is_valid_intermediary_set(
         self, 
@@ -1643,19 +1657,22 @@ class Optimizer:
 
     def _initialize_routing_cost_by_truck_count(self) -> dict[int, float]:
         """
-        Routing cost C(k) of serving every farmer with exactly k trucks, for the truck counts
-        the min-cost oracle considers.
+        Routing cost C(k) of serving every farmer with exactly k trucks.
 
         The cheapest fleet (k0 trucks, from a VRP over 1..max_fleet_size trucks) is solved
-        first. Smaller fleets cost more to route but may still be cheapest once the
-        intermediaries' fixed costs are added, so every count below k0 is solved exactly,
-        down to the capacity bound ceil(total quantity / truck capacity) or the first
-        infeasible count. Counts above k0 are filled up to k0 + N_MATCHINGS - 1 (capped at
-        max_fleet_size): solved exactly, or extrapolated by the truck fixed cost in
-        approximate VRP mode; `_ensure_routing_costs_up_to` adds more on demand.
+        first; its proven lower bound is a lower bound on C(k) for every k. Smaller fleets
+        cost more to route but may still be cheapest once the intermediaries' fixed costs
+        are added, so every count below k0 is solved exactly, down to the capacity bound
+        ceil(total quantity / truck capacity) or the first infeasible count.
 
-        Sets `routing_matching_by_truck_count` (the routes behind each exact cost) and
-        `min_cost_trucks` (k0).
+        Counts above k0: in approximate VRP mode, C(k) = C(k0) + (k - k0) * F for every k up
+        to max_fleet_size. In exact mode they are solved on demand: the min-cost oracle
+        solves C(k) only when the lower bound `_routing_cost_lower_bound(k)` says k trucks
+        could beat the best count it already knows (`_get_best_intermediary_set`), and
+        `intermediary_set_cost` solves the count of the set it is asked about.
+
+        Sets `routing_matching_by_truck_count` (the routes behind each exact cost),
+        `min_cost_trucks` (k0) and `routing_cost_floor` (the lower bound on every C(k)).
 
         Returns:
             dict[int, float]: routing cost by truck count, in increasing truck count.
@@ -1673,6 +1690,10 @@ class Optimizer:
         )
         min_trucks = len(min_cost_matching.routes)
         self.min_cost_trucks = min_trucks
+        # proven lower bound of the cheapest-fleet VRP: no fleet size routes for less
+        self.routing_cost_floor = min(
+            self.vrp_solver.solve_log[-1]["best_bound"], min_cost_matching.cost
+        )
 
         self.output.metric("Minimum-cost objective", min_cost_matching.cost)
         self.output.metric("Trucks used", min_trucks, precision=0)
@@ -1708,22 +1729,21 @@ class Optimizer:
         }
 
         self.output.blank()
-        self.output.subsection(f"Populating routing costs using at least {min_trucks} trucks")
+        self.output.subsection(f"Routing costs using at least {min_trucks} trucks")
         self.output.metric("VRP mode", self.params.vrp_mode)
         self.output.blank()
         self.output.subsubsection(f"Number of Trucks = {min_trucks}")
         self.output.metric("Cost", min_cost_matching.cost, precision=0)
         routing_cost_by_truck_count[min_trucks] = min_cost_matching.cost
 
-        for n_trucks in range(
-            min_trucks + 1, min(self.max_fleet_size + 1, min_trucks + Optimizer.N_MATCHINGS)
-        ):
-            self.output.blank()
-            self.output.subsubsection(f"Number of Trucks = {n_trucks}")
-            routing_cost_by_truck_count[n_trucks] = self._routing_cost_above_min(
-                n_trucks, min_trucks, min_cost_matching.cost
-            )
-            self.output.metric("Cost", routing_cost_by_truck_count[n_trucks], precision=0)
+        if self.params.vrp_mode == "approximate":  # closed form: fill every count
+            for n_trucks in range(min_trucks + 1, self.max_fleet_size + 1):
+                routing_cost_by_truck_count[n_trucks] = (
+                    min_cost_matching.cost
+                    + (n_trucks - min_trucks) * self.instance.truck_fixed_cost
+                )
+        elif self.params.vrp_mode != "exact":
+            raise ValueError("VRP Mode Not Recognized")
 
         self.output.section("Initial Routing Costs by Truck Count")
         self.output.metric("Number of Trucks", "Cost")
@@ -1732,42 +1752,42 @@ class Optimizer:
 
         return routing_cost_by_truck_count
 
-    def _routing_cost_above_min(
-        self, n_trucks: int, min_trucks: int, min_cost: float
-    ) -> float:
-        """C(n_trucks) for n_trucks > min_trucks: an exact VRP solve, or (approximate mode)
-        the cheapest fleet's cost plus one truck fixed cost per extra truck."""
-        if self.params.vrp_mode == "exact":
-            matching = self.vrp_solver.solve(
-                n_vehicles_lower_bound=n_trucks,
-                n_vehicles_upper_bound=n_trucks,
-                threads=self.params.threads,
-                time_limit_seconds=self.params.vrp_time_limit_seconds,
-                mip_gap=self.params.vrp_mip_gap,
-            )
-            self.routing_matching_by_truck_count[n_trucks] = matching
-            return matching.cost
-        if self.params.vrp_mode == "approximate":
-            return min_cost + (n_trucks - min_trucks) * self.instance.truck_fixed_cost
-        raise ValueError("VRP Mode Not Recognized")
+    def _routing_cost(self, n_trucks: int) -> float | None:
+        """C(n_trucks), solving its VRP (exact mode) the first time it is needed; None for
+        a count the oracle cannot use (more than max_fleet_size trucks, or fewer than the
+        smallest feasible fleet)."""
+        cost = self.routing_cost_by_truck_count.get(n_trucks)
+        if cost is not None:
+            return cost
+        if not self.min_cost_trucks < n_trucks <= self.max_fleet_size:
+            return None
+        # only exact mode leaves counts above k0 unsolved
+        matching = self.vrp_solver.solve(
+            n_vehicles_lower_bound=n_trucks,
+            n_vehicles_upper_bound=n_trucks,
+            threads=self.params.threads,
+            time_limit_seconds=self.params.vrp_time_limit_seconds,
+            mip_gap=self.params.vrp_mip_gap,
+        )
+        self.routing_matching_by_truck_count[n_trucks] = matching
+        self.routing_cost_by_truck_count[n_trucks] = matching.cost
+        self.output.metric(f"Lazily computed routing cost for {n_trucks} trucks", matching.cost)
+        return matching.cost
 
-    def _ensure_routing_costs_up_to(self, n_trucks: int) -> None:
-        """Make sure routing_cost_by_truck_count has an entry for every
-        truck count up to n_trucks (capped at max_fleet_size, the smaller of the
-        number of intermediaries and of farmers), computing and caching any
-        missing values on demand.
-        """
-        n_trucks = min(n_trucks, self.max_fleet_size)
-        current_max = max(self.routing_cost_by_truck_count)
+    def _routing_cost_lower_bound(self, n_trucks: int) -> float:
+        """A lower bound on C(n_trucks) without solving it: the cheapest fleet's proven
+        bound, and n_trucks truck fixed costs (every truck used pays F)."""
+        cost = self.routing_cost_by_truck_count.get(n_trucks)
+        if cost is not None:
+            return cost
+        return max(self.routing_cost_floor, n_trucks * self.instance.truck_fixed_cost)
 
-        if n_trucks <= current_max:
-            return
-
-        base_cost = self.routing_cost_by_truck_count[self.min_cost_trucks]
-        for k in range(current_max + 1, n_trucks + 1):
-            cost = self._routing_cost_above_min(k, self.min_cost_trucks, base_cost)
-            self.routing_cost_by_truck_count[k] = cost
-            self.output.metric(f"Lazily computed routing cost for {k} trucks", cost)
+    def complete_routing_costs(self) -> dict[int, float]:
+        """Solve C(k) for every usable truck count (analysis code that needs all of them;
+        the search itself only solves the counts that could matter)."""
+        for n_trucks in range(self.min_cost_trucks + 1, self.max_fleet_size + 1):
+            self._routing_cost(n_trucks)
+        return dict(sorted(self.routing_cost_by_truck_count.items()))
 
     def _initialize_intermediary_set_to_cost(self) -> dict[frozenset[str], float]:
         """Initialize the catalogue of all explored intermediary selections.
