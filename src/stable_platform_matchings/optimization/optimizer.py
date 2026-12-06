@@ -1,4 +1,3 @@
-import numpy as np
 import time
 from collections.abc import Mapping
 from dataclasses import fields, replace
@@ -6,32 +5,34 @@ from itertools import combinations
 from pprint import pformat
 
 import gurobipy as gp
+import numpy as np
 
 from ..domain.hist_sets import configure_hist_sets, status_quo_quantities
 from ..domain.instance import Instance
 from ..domain.route import Route
 from ..reporting.containers import (
-    OptimizationResult, 
-    BranchPrimalResult, 
-    BranchDualResult, 
+    BranchDualResult,
+    BranchPrimalResult,
     DeviationResult,
-    InstanceSummary
+    InstanceSummary,
+    OptimizationResult,
 )
 from ..reporting.printer import Printer
 from .branch import Branch
+from .errors import SearchTimeLimit
 from .options import OptimizerParams, SolverOptions, validate_epsilons
 from .solvers.dynamic_solvers import DynamicTSPSolver
 from .solvers.lp_solvers import GurobiVRPSolver
 from .solvers.search_strategies import (
-    solve_efficient, solve_enumeration, solve_lagrangian_bnp, solve_npm, solve_paper_bnb
+    solve_efficient,
+    solve_enumeration,
+    solve_lagrangian_bnp,
+    solve_npm,
+    solve_paper_bnb,
 )
 
 IntermediaryId = str
 FarmerId = str
-
-
-class SearchTimeLimit(Exception):
-    """Raised inside an interruptible primal solve once the search time limit is reached."""
 IntermediarySelection = frozenset[IntermediaryId]
 RouteKey = frozenset[FarmerId]
 
@@ -66,15 +67,21 @@ class Optimizer:
         params: OptimizerParams,
     ) -> None:
         """
-        Summary
+        Set up the optimizer for one instance: validate the parameters, solve the
+        exact (or approximate) VRPs that give the routing cost of every truck count, and
+        seed the catalogue of intermediary sets with the cheapest one.
+
+        Everything set up here depends on the instance and the fixed costs only, not on
+        ambiguity levels or solver options, so one Optimizer can be reused across solves
+        (`solve`) and across fixed-cost sweeps (`set_het_costs`).
 
         Args:
-            instance (Instance): _description_
-            parameters (dict[str, object]): _description_
-            base_matchings (dict[int, Matching], optional): _description_. Defaults to None.
+            instance (Instance): the platform instance, with its routing tree set.
+            params (OptimizerParams): heterogeneous costs, backend, VRP mode and limits,
+                threads, verbosity.
 
         Raises:
-            ValueError: _description_
+            ValueError: invalid parameters for this instance (`OptimizerParams.validate`).
         """
 
         params.validate(instance)
@@ -98,6 +105,7 @@ class Optimizer:
         self.farmer_ids = [
             farmer.id for farmer in self.instance.farmers
         ]
+        self._farmer_id_set = frozenset(self.farmer_ids)
         self.intermediary_ids = [
             intermediary.id for intermediary in self.instance.intermediaries
         ]
@@ -107,7 +115,7 @@ class Optimizer:
             for intermediary in self.instance.intermediaries
         }
 
-        self.vrp_solver = GurobiVRPSolver(self.instance)
+        self.vrp_solver = GurobiVRPSolver(self.instance, verbose=params.verbose)
         self.tsp_solver = DynamicTSPSolver(self.instance)
 
         self._configure_hist_sets(hist_set_method="original")
@@ -198,10 +206,14 @@ class Optimizer:
             raise ValueError(f"Unknown forced intermediary IDs: {sorted(unknown)}")
         if forced_match & forced_unmatch:
             raise ValueError(
-                f"Intermediaries both forced matched and unmatched: {sorted(forced_match & forced_unmatch)}"
+                "Intermediaries both forced matched and unmatched: "
+                f"{sorted(forced_match & forced_unmatch)}"
             )
-        if (forced_match or forced_unmatch) and options.strategy not in {"paper_bnb", "paper_bnb_random"}:
-            raise ValueError(f"Forced restrictions are not supported by strategy {options.strategy!r}")
+        bnb_strategies = {"paper_bnb", "paper_bnb_random"}
+        if (forced_match or forced_unmatch) and options.strategy not in bnb_strategies:
+            raise ValueError(
+                f"Forced restrictions are not supported by strategy {options.strategy!r}"
+            )
         self.root_forced_match = forced_match
         self.root_forced_unmatch = forced_unmatch
 
@@ -652,7 +664,7 @@ class Optimizer:
             Returns:
                 int: number of new stability cuts added to prevent current violations.
             """
-            start_callback_time = time.time()
+            start_callback_time = time.perf_counter()
             eta_val = model.getAttr("X", eta)
             kappa_val = model.getAttr("X", kappa)
             farmer_payments = model.getAttr("X", farmer_payment_vars)
@@ -679,7 +691,7 @@ class Optimizer:
                         )
 
                     # solve the prize-collecting TSP
-                    start_tsp_time = time.time()
+                    start_tsp_time = time.perf_counter()
                     candidate_routes, candidate_objs = self.tsp_solver.solve(prizes)
                     
                     if not candidate_routes:
@@ -687,7 +699,7 @@ class Optimizer:
                             f"TSP returned no feasible routes for {intermediary.id}; "
                             f"hist_set_index={hist_set_index}"
                         )
-                    self.time_usage["tsp"] += time.time() - start_tsp_time
+                    self.time_usage["tsp"] += time.perf_counter() - start_tsp_time
 
                     # loop through routes and add cuts to stabilize violations
                     for route, obj in zip(candidate_routes, candidate_objs, strict=True):
@@ -708,7 +720,7 @@ class Optimizer:
                             and farmer_ids_set not in new_route_by_farmer_ids_set
                             and farmer_ids_set not in self.route_by_farmer_ids_set 
                         ):
-                            start_time = time.time()
+                            start_time = time.perf_counter()
                             route_cuts[farmer_ids_set] = (
                                 route,
                                 self._add_stability_cuts_for_route(
@@ -716,13 +728,15 @@ class Optimizer:
                                 ),
                             )
                             new_rows += 1
-                            self.time_usage["adding_constraints_found"] += time.time() - start_time
+                            self.time_usage["adding_constraints_found"] += (
+                                time.perf_counter() - start_time
+                            )
 
                             new_route_by_farmer_ids_set[farmer_ids_set] = route
 
             self.route_by_farmer_ids_set.update(new_route_by_farmer_ids_set)
 
-            self.time_usage["callback"] += time.time() - start_callback_time
+            self.time_usage["callback"] += time.perf_counter() - start_callback_time
 
             return new_rows
 
@@ -738,9 +752,9 @@ class Optimizer:
             while True:
                 if self.interruptible and self.time_limit_reached():
                     raise SearchTimeLimit(context)
-                start = time.time()
+                start = time.perf_counter()
                 self._optimize_lp(model, context)
-                self.time_usage["solving"] += time.time() - start
+                self.time_usage["solving"] += time.perf_counter() - start
 
                 new_rows = add_violated_stability_cuts()
                 rows_added += new_rows
@@ -812,7 +826,9 @@ class Optimizer:
             dirt_distance_penalty=dirt_distance_penalty
         )
         # duals of the primary solve, read before the welfare re-optimizations change the model
-        primary_result.eta = {intermediary_id: eta[intermediary_id].X for intermediary_id in self.intermediary_ids}
+        primary_result.eta = {
+            intermediary_id: eta[intermediary_id].X for intermediary_id in self.intermediary_ids
+        }
         primary_result.stability_duals = {
             intermediary_id: constr.Pi for intermediary_id, constr in stability_constrs.items()
         }
@@ -994,14 +1010,6 @@ class Optimizer:
                 )
         # dual constraint 2: corresponds to intermediary_profit_vars in primal
         if D is not None:
-
-            self.output.collection("Applied dominance relations", self.dominance_relations)
-
-            if not self.dominance_relations:
-                self.output.warning(
-                    "Domination is enabled, but no dominance relations were generated."
-                )
-
             for intermediary in self.instance.intermediaries:
                 n_dominates, n_dominated_by = 0, 0
                 for intermediary_id1, intermediary_id2 in self.dominance_relations:
@@ -1309,7 +1317,9 @@ class Optimizer:
                         offset += n
                     return True
 
-                def separate(eta_value: float, hist_set: frozenset[str]) -> list[tuple[Route, float]]:
+                def separate(
+                    eta_value: float, hist_set: frozenset[str]
+                ) -> list[tuple[Route, float]]:
                     # the prizes of add_violated_stability_cuts
                     prizes = {
                         farmer.id: farmer.quantity * price
@@ -1464,11 +1474,10 @@ class Optimizer:
         cuts = {}
         # the route's payment terms are the same for every intermediary: build them once
         # (same terms, same order as building them per cut)
-        farmer_id_set = self.__dict__.get("_farmer_id_set")
-        if farmer_id_set is None:
-            farmer_id_set = self._farmer_id_set = frozenset(self.farmer_ids)
         route_payment_vars = [
-            farmer_payment_vars[farmer.id] for farmer in route.farmers if farmer.id in farmer_id_set
+            farmer_payment_vars[farmer.id]
+            for farmer in route.farmers
+            if farmer.id in self._farmer_id_set
         ]
         for intermediary in self.instance.intermediaries:
             # add stability cuts for each historical set to prevent deviations
@@ -1878,7 +1887,9 @@ class Optimizer:
             for name, value in defaults.items():
                 model.setParam(name, value)
             if model.SolCount > 0:
-                self.lp_fallbacks.append({"context": context, "first_status": first_status, "params": params})
+                self.lp_fallbacks.append(
+                    {"context": context, "first_status": first_status, "params": params}
+                )
                 self.output.warning(
                     f"{context}: default LP solve returned status {first_status}; "
                     f"solved with fallback {params}."

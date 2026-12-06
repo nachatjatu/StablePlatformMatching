@@ -161,14 +161,18 @@ class GurobiVRPSolver:
     OBJ_REL_TOL = 1e-6
     SEL_TOL = 0.5
 
-    def __init__(self, instance: Instance) -> None:
+    def __init__(self, instance: Instance, verbose: bool = False) -> None:
         """
         Initialize a VRP solver for the given platform instance.
 
         Args:
             instance (Instance): the current platform instance.
+            verbose (bool, optional): print Gurobi's MIP log. Defaults to False. The log
+                does not affect the solve; solves that are not proven optimal are always
+                reported, and every solve is recorded in `solve_log`.
         """
         self.instance = instance
+        self.verbose = verbose
         # one diagnostics record per solve: status, achieved gap, bound, runtime
         self.solve_log: list[dict[str, object]] = []
 
@@ -204,6 +208,7 @@ class GurobiVRPSolver:
 
         # Gurobi params
         model = gp.Model("VRP")
+        model.setParam("OutputFlag", int(self.verbose))
         model.setParam("Threads", threads)
         model.setParam("TimeLimit", time_limit_seconds)
         model.setParam("MIPGap", mip_gap)
@@ -360,8 +365,7 @@ class GurobiVRPSolver:
         matching = Matching(self.instance, routes)
         alt_cost = matching.cost
 
-        # check if the objective match
-        print("Gap", total_cost, alt_cost)
+        # check that the objective matches the cost of the extracted routes
         # Gurobi's integrality tolerance (1e-5) times large coefficients (e.g. the truck
         # fixed cost) can shift ObjVal by a few dollars, so allow a small relative slack
         tolerance = max(GurobiVRPSolver.OBJ_TOL, GurobiVRPSolver.OBJ_REL_TOL * abs(alt_cost))

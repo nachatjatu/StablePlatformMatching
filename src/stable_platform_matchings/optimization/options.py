@@ -2,6 +2,7 @@ import warnings
 from dataclasses import dataclass
 from numbers import Real
 from typing import Literal, Mapping
+
 import gurobipy as gp
 
 from ..domain.instance import Instance
@@ -47,8 +48,12 @@ class OptimizerParams:
     def __post_init__(self) -> None:
         if type(self.verbose) is not bool:
             raise TypeError("verbose must be bool")
-        if self.lp_method is not None and (type(self.lp_method) is not int or not -1 <= self.lp_method <= 6):
-            raise ValueError(f"lp_method must be None or a Gurobi Method in [-1, 6], got {self.lp_method!r}")
+        if self.lp_method is not None and (
+            type(self.lp_method) is not int or not -1 <= self.lp_method <= 6
+        ):
+            raise ValueError(
+                f"lp_method must be None or a Gurobi Method in [-1, 6], got {self.lp_method!r}"
+            )
 
         if type(self.print_width) is not int:
             raise TypeError("print_width must be int")
@@ -190,7 +195,9 @@ class SolverOptions:
             or isinstance(self.time_limit_seconds, bool)
             or not self.time_limit_seconds > 0
         ):
-            raise ValueError(f"time_limit_seconds must be a positive number, got {self.time_limit_seconds!r}")
+            raise ValueError(
+                f"time_limit_seconds must be a positive number, got {self.time_limit_seconds!r}"
+            )
 
         for name in (
             "structured_farmer_payments",
