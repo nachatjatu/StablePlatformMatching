@@ -28,9 +28,14 @@ from pathlib import Path
 
 import numpy as np
 
-PRUNE_TOL = 1.0  # Rp; Optimizer.BRANCH_PRUNE_TOL: B&B optimality is up to this
 TAU = 1e-5
-PRIMARY_OBJECTIVE_TOL = 1.0  # Rp; Optimizer.PRIMARY_OBJECTIVE_TOL
+
+
+def solver_tol(V: float) -> float:
+    """The optimizer's money tolerances (prune, welfare re-optimization slack): 1 Rp in runs
+    made before they became relative, Tolerances.REL_TOL * V = 1e-8 V since. The larger of
+    the two covers both."""
+    return max(1.0, 1e-8 * V)
 
 
 def main() -> None:
@@ -57,7 +62,7 @@ def main() -> None:
             key = f"{name} eps {s['eps_bar']:g} dev {s['kappa_dev']:g} cost {s['kappa_cost']:g}"
             V = r["fruit_value"]
             opt, eff, npm = r["opt"]["profit"], r["eff"]["profit"], r["npm"]["profit"]
-            tol = PRUNE_TOL + 1e-9 * V
+            tol = solver_tol(V) + 1e-9 * V
             times.append(r["time"])
             npm_times.append(r["npm"]["time"])
 
@@ -84,8 +89,8 @@ def main() -> None:
                 resid = V - sol["profit"] - sol["farmer_welfare"] - sol["intermediary_welfare"] - sol["cost"]
                 if abs(resid) > 1e-8 * V:
                     violations["C2"].append(f"{key}: {label} identity off by {resid / V:.1e} V")
-                # the welfare reoptimizations keep profit >= Pi* - PRIMARY_OBJECTIVE_TOL (1 Rp)
-                if label != "opt" and abs(sol["profit"] - opt) > tol + PRIMARY_OBJECTIVE_TOL:
+                # the welfare reoptimizations keep profit >= Pi* - the re-optimization slack
+                if label != "opt" and abs(sol["profit"] - opt) > tol + solver_tol(V):
                     violations["C2"].append(f"{key}: {label} profit {sol['profit']:.0f} != Pi* {opt:.0f}")
                 if not sol["integral"]:
                     counts[f"fractional {label}"] += 1
@@ -122,13 +127,13 @@ def main() -> None:
             gain = (opt - eff) / V
             counts["inefficient (gain > 1e-5 V)"] += gain > TAU
             counts["gain in (1e-7 V, 1e-4 V]"] += 1e-7 < gain <= 1e-4
-            by_curve[(name, s["kappa_dev"], s["kappa_cost"])].append((s["eps_bar"], opt))
+            by_curve[(name, s["kappa_dev"], s["kappa_cost"])].append((s["eps_bar"], opt, V))
 
     # C5
     for (name, dev, cost), pts in by_curve.items():
         pts.sort()
-        for (e0, p0), (e1, p1) in zip(pts, pts[1:]):
-            if p1 > p0 + PRUNE_TOL:
+        for (e0, p0, V), (e1, p1, _) in zip(pts, pts[1:]):
+            if p1 > p0 + solver_tol(V):
                 violations["C5"].append(f"{name} dev {dev:g} cost {cost:g}: Pi* rises "
                                         f"{p0:.0f} -> {p1:.0f} from eps {e0:g} to {e1:g}")
 

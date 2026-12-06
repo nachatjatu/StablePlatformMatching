@@ -91,7 +91,7 @@ def solve_npm(
 
             optimizer.output.subsection(f"Checking Upper Bound (k={k})")
             optimizer.output.metric(f"U_{k}", U_k)
-            if not optimizer.exceeds_global_lb(U_k, optimizer.BRANCH_PRUNE_TOL):
+            if not optimizer.exceeds_global_lb(U_k, optimizer.tol.branch_prune):
                 optimizer.output.status(
                     "U_k cannot improve on the incumbent; stopping network-prioritized search."
                 )
@@ -124,7 +124,7 @@ def solve_npm(
             # update the global lower bound if the forced lower bound is tighter
             # (a better feasible solution was found)
             if optimizer.exceeds_global_lb(
-                forced_lb_result.platform_profit, optimizer.GLOBAL_LB_UPDATE_TOL
+                forced_lb_result.platform_profit, optimizer.tol.lb_update
             ):
                 previous_lb = optimizer.state.best_lb
                 previous_ub = optimizer.state.best_ub
@@ -278,7 +278,7 @@ def solve_enumeration(
         # evaluated (relative_gap is inf without one, and inf <= inf for threshold inf)
         U = U_0 - (cost - C_0)
         has_incumbent = optimizer.state.best_lb_result is not None
-        if not optimizer.exceeds_global_lb(U, optimizer.BRANCH_PRUNE_TOL) or (
+        if not optimizer.exceeds_global_lb(U, optimizer.tol.branch_prune) or (
             has_incumbent
             and relative_gap(optimizer.state.best_lb, U) <= optimizer.options.early_stop_threshold
         ):
@@ -309,7 +309,7 @@ def solve_enumeration(
         optimizer.output.metric("Objective", result.platform_profit)
 
         # update global lower bound if this set beats the incumbent
-        if optimizer.exceeds_global_lb(result.platform_profit, optimizer.GLOBAL_LB_UPDATE_TOL):
+        if optimizer.exceeds_global_lb(result.platform_profit, optimizer.tol.lb_update):
             previous_lb = optimizer.state.best_lb
             previous_ub = optimizer.state.best_ub
 
@@ -473,7 +473,7 @@ def solve_paper_bnb(
         # prune active branches whose upper bound cannot exceed global lower bound
         active_branches = [
             branch_solution for branch_solution in active_branches
-            if optimizer.exceeds_global_lb(branch_solution.upper_bound, optimizer.BRANCH_PRUNE_TOL)
+            if optimizer.exceeds_global_lb(branch_solution.upper_bound, optimizer.tol.branch_prune)
         ]
 
         # terminate if no more active branches; every remaining node has been resolved
@@ -614,7 +614,7 @@ def solve_branch_paper_bnb(
 
     # update global lower bound if forced lower bound is tighter (found a better feasible sol'n)
     if optimizer.exceeds_global_lb(
-        forced_lb_result.platform_profit, optimizer.GLOBAL_LB_UPDATE_TOL
+        forced_lb_result.platform_profit, optimizer.tol.lb_update
     ):
         previous_lb = optimizer.state.best_lb
         previous_ub = optimizer.state.best_ub
@@ -662,10 +662,10 @@ def solve_branch_paper_bnb(
 
     # prune branch early if upper bound cannot beat existing integer solution.
     can_improve = optimizer.exceeds_global_lb(
-        forced_ub_result.platform_profit, optimizer.BRANCH_PRUNE_TOL
+        forced_ub_result.platform_profit, optimizer.tol.branch_prune
     )
     optimizer.output.metric("Global lower bound", optimizer.state.best_lb)
-    optimizer.output.metric("Improvement tolerance", optimizer.BRANCH_PRUNE_TOL)
+    optimizer.output.metric("Improvement tolerance", optimizer.tol.branch_prune)
     optimizer.output.metric("Decision", "Retain" if can_improve else "Prune")
 
     if not can_improve:
@@ -717,7 +717,7 @@ def solve_branch_paper_bnb(
         else:
             intermediary_profits = {
                 intermediary_id: optimizer.state.rng.uniform(0, 1)
-                if max_farmer_welfare_int_profits[intermediary_id] > optimizer.RANDOM_BRANCH_TOL
+                if max_farmer_welfare_int_profits[intermediary_id] > optimizer.tol.random_branch
                 else 0.0
                 for intermediary_id in optimizer.intermediary_ids
             }
@@ -860,7 +860,7 @@ def solve_lagrangian_bnp(
         # prune branches whose upper bound cannot exceed global lower bound
         active_branches = [
             branch_solution for branch_solution in active_branches
-            if optimizer.exceeds_global_lb(branch_solution.upper_bound, optimizer.BRANCH_PRUNE_TOL)
+            if optimizer.exceeds_global_lb(branch_solution.upper_bound, optimizer.tol.branch_prune)
         ]
 
         # terminate if no more active branches
@@ -982,7 +982,7 @@ def solve_branch_lagrangian_bnp(
         optimizer.state.instance_summary.forced_lower_bound = forced_lb_result.platform_profit
 
     # update global lower bound if forced lower bound is tighter
-    if optimizer.exceeds_global_lb(forced_lb_platform_profit, optimizer.GLOBAL_LB_UPDATE_TOL):
+    if optimizer.exceeds_global_lb(forced_lb_platform_profit, optimizer.tol.lb_update):
         previous_lb = optimizer.state.best_lb
         previous_ub = optimizer.state.best_ub
 
@@ -1017,10 +1017,10 @@ def solve_branch_lagrangian_bnp(
 
     # prune branch early if upper bound cannot beat existing integer solution
     can_improve = optimizer.exceeds_global_lb(
-        forced_ub_solution.platform_profit, optimizer.BRANCH_PRUNE_TOL
+        forced_ub_solution.platform_profit, optimizer.tol.branch_prune
     )
     optimizer.output.metric("Global lower bound", optimizer.state.best_lb)
-    optimizer.output.metric("Improvement tolerance", optimizer.BRANCH_PRUNE_TOL)
+    optimizer.output.metric("Improvement tolerance", optimizer.tol.branch_prune)
     optimizer.output.metric("Decision", "Retain" if can_improve else "Prune")
     if not can_improve:
         optimizer.output.message(
@@ -1059,10 +1059,10 @@ def solve_branch_lagrangian_bnp(
 
     # prune branch early if primal relaxed solution cannot beat existing integer solution
     can_improve = optimizer.exceeds_global_lb(
-        primal_result.platform_profit, optimizer.BRANCH_PRUNE_TOL
+        primal_result.platform_profit, optimizer.tol.branch_prune
     )
     optimizer.output.metric("Global lower bound", optimizer.state.best_lb)
-    optimizer.output.metric("Improvement tolerance", optimizer.BRANCH_PRUNE_TOL)
+    optimizer.output.metric("Improvement tolerance", optimizer.tol.branch_prune)
     optimizer.output.metric("Decision", "Retain" if can_improve else "Prune")
 
     if not can_improve:
@@ -1092,7 +1092,7 @@ def solve_branch_lagrangian_bnp(
     # branch if fractional, update bounds if integral
     if solution_is_integral:
         if optimizer.exceeds_global_lb(
-            primal_result.platform_profit, optimizer.GLOBAL_LB_UPDATE_TOL
+            primal_result.platform_profit, optimizer.tol.lb_update
         ):
             previous_lb = optimizer.state.best_lb
             previous_ub = optimizer.state.best_ub

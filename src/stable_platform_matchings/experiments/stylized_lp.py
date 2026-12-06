@@ -28,7 +28,7 @@ from ..domain.instance import Instance
 
 SIGMA_ELL = float(Instance.TRUCK_FIXED_COST)
 PRICE = float(Instance.FRUIT_PRICE_PER_TON)
-TOL = 1.0  # Optimizer.PRIMARY_OBJECTIVE_TOL
+TOL = 1.0  # Rp; the optimizer's re-optimization slack when exp_18/19 ran (now 1e-8 V)
 
 _ENV: gp.Env | None = None
 

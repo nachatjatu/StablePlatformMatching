@@ -20,7 +20,7 @@ from ..reporting.containers import (
 from ..reporting.printer import Printer
 from .branch import Branch
 from .errors import SearchTimeLimit
-from .options import OptimizerParams, SolverOptions, validate_epsilons
+from .options import OptimizerParams, SolverOptions, Tolerances, validate_epsilons
 from .search_state import SearchState
 from .solvers.dynamic_solvers import DynamicTSPSolver
 from .solvers.lp_solvers import GurobiVRPSolver
@@ -83,14 +83,7 @@ class Optimizer:
     ``enumeration``.
     """
 
-    BRANCH_PRUNE_TOL = 1.0
-    PRIMARY_OBJECTIVE_TOL = 1.0
-    GLOBAL_LB_UPDATE_TOL = 1e-9
-
-    RANDOM_BRANCH_TOL = 1.0
-    CUT_TOL = 1.0
-    COLUMN_TOL = 1.0
-    INT_TOL = 1e-9
+    INT_TOL = 1e-9  # probability above 1 - INT_TOL counts as 1 (money tolerances: self.tol)
 
     N_MATCHINGS = 20
     PAVED_THRESHOLD = 105000
@@ -133,6 +126,12 @@ class Optimizer:
         # every truck route is nonempty, so a fleet can have at most one truck per farmer:
         # matchings with more intermediaries than farmers are infeasible
         self.max_fleet_size = min(self.n_intermediaries, self.n_farmers)
+
+        # money tolerances, relative to the instance's fruit value
+        self.fruit_value = sum(
+            farmer.quantity * self.instance.fruit_price_per_ton for farmer in self.instance.farmers
+        )
+        self.tol = Tolerances.for_fruit_value(self.fruit_value)
 
         self.output.metric("farmers", self.n_farmers)
         self.output.metric("intermediaries", self.n_intermediaries)
@@ -442,7 +441,7 @@ class Optimizer:
               be paid (no constraint 4).
 
         Optimal solutions are generally not unique. With `compute_intermediary_welfare` /
-        `compute_farmer_welfare`, the LP is re-optimized at (within PRIMARY_OBJECTIVE_TOL
+        `compute_farmer_welfare`, the LP is re-optimized at (within tol.primary_objective
         of) the optimal profit to maximize intermediary / farmer welfare.
 
         Args:
@@ -482,7 +481,7 @@ class Optimizer:
 
         # re-optimization of degenerate solutions (since there can be multiple optimal solutions)
         pm.model.addConstr(
-            pm.platform_profit >= pm.model.ObjVal - Optimizer.PRIMARY_OBJECTIVE_TOL, "optimality"
+            pm.platform_profit >= pm.model.ObjVal - self.tol.primary_objective, "optimality"
         )
 
         max_intermediary_welfare = max_intermediary_welfare_result = None
@@ -771,7 +770,7 @@ class Optimizer:
         Add a cut for every route violating some intermediary's stability at the current
         LP solution. For each intermediary t and historical set k, the route oracle finds
         t's most profitable deviations given the current payments and eta_t; a route whose
-        profit exceeds kappa_{t,k} by more than CUT_TOL, and that has no cuts yet, gets
+        profit exceeds kappa_{t,k} by more than tol.cut, and that has no cuts yet, gets
         cuts for every (intermediary, historical set).
 
         Returns:
@@ -810,7 +809,7 @@ class Optimizer:
                     farmer_ids_set = frozenset([farmer.id for farmer in route.farmers])
                     # cut if unstable and the farmer set has no cuts yet
                     if (
-                        violation > Optimizer.CUT_TOL
+                        violation > self.tol.cut
                         and farmer_ids_set not in new_route_by_farmer_ids_set
                         and farmer_ids_set not in self.state.route_by_farmer_ids_set
                     ):
@@ -897,7 +896,7 @@ class Optimizer:
         The dual's constraints are indexed by intermediary sets (the primal's set
         probabilities). Starting from the catalogued sets valid for the branch, the pricing
         problem (`_get_best_intermediary_set` with prizes lambda_t K p) adds the most
-        violated set until none is violated by more than COLUMN_TOL. New sets join the
+        violated set until none is violated by more than tol.column. New sets join the
         catalogue. Without constraint 4 (pay_unmatched) the dual has no pricing step.
 
         The dual objective bounds the branch's profit from above; the routes (stability
@@ -1109,7 +1108,7 @@ class Optimizer:
 
     def _dual_column_generation(self, dm: "_DualModel", branch: Branch) -> int:
         """
-        Price intermediary sets into the dual until none is violated by more than COLUMN_TOL.
+        Price intermediary sets into the dual until none is violated by more than tol.column.
         The pricing problem is the min-cost oracle with prize lambda_t K p per intermediary;
         each new set joins the catalogue (`intermediary_set_to_cost`).
 
@@ -1137,7 +1136,7 @@ class Optimizer:
             best_intermediary_set, best_obj, best_cost = result
             best_intermediary_set = frozenset(best_intermediary_set)
 
-            if best_obj <= dm.beta.X + Optimizer.COLUMN_TOL:
+            if best_obj <= dm.beta.X + self.tol.column:
                 return n_added_cols
 
             if best_intermediary_set in self.state.intermediary_set_to_cost:
@@ -1175,7 +1174,7 @@ class Optimizer:
         Evaluates the right-hand side of stability constraint 8 for `intermediary_id` with
         the farmer payments held fixed: minimize mean(kappa) + eta * epsilon subject to the
         same stability cuts, route oracle, and separation rule the platform solve uses
-        (`_add_stability_cuts_for_route`, `tsp_solver`, `_deviation_prizes` and the `CUT_TOL`
+        (`_add_stability_cuts_for_route`, `tsp_solver`, `_deviation_prizes` and the `tol.cut`
         rule of `_separate_stability_cuts`). By LP duality this is the intermediary's worst-case
         expected deviation profit (1) under the Wasserstein ambiguity set, `eta` is the dual
         price of the ambiguity budget, and the duals of the binding cuts give the
@@ -1281,7 +1280,7 @@ class Optimizer:
                         kappa_value = kappa[intermediary_id, k].X
                         for route, obj in separate(eta_value, hist_set):
                             violation = obj - kappa_value - self.het_costs[intermediary_id]
-                            if violation > Optimizer.CUT_TOL and add_route(route):
+                            if violation > self.tol.cut and add_route(route):
                                 added += 1
                     if not added:
                         break
