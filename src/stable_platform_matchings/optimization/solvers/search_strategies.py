@@ -48,10 +48,10 @@ def solve_npm(
     P = set()
     pricing_cache = {}
     U_0, C_0 = float("inf"), float("inf")
-    optimizer.instance_summary.termination = "complete"
+    optimizer.state.instance_summary.termination = "complete"
     for k in range(len(network_priority_order) + 1):
         if optimizer.time_limit_reached():
-            optimizer.instance_summary.termination = "time_limit"
+            optimizer.state.instance_summary.termination = "time_limit"
             optimizer.output.status("Time limit reached; stopping network-prioritized search.")
             break
         if k > 0:
@@ -59,7 +59,7 @@ def solve_npm(
 
         # every step may be abandoned mid-solve once the time limit is reached; if that
         # happens before any candidate is solved, the method has no solution (censored)
-        optimizer.interruptible = True
+        optimizer.state.interruptible = True
         try:
 
             # get forced min. cost. matching
@@ -81,8 +81,8 @@ def solve_npm(
                 U_0 = forced_ub_result.platform_profit
                 C_0 = branch.min_cost
 
-                optimizer.instance_summary.forced_upper_bound = U_0
-                optimizer.best_ub = U_0
+                optimizer.state.instance_summary.forced_upper_bound = U_0
+                optimizer.state.best_ub = U_0
 
             # check stopping condition
             # note that U_0 = R - C_0 - phi_free -> -phi_free = U_0 - R + C_0
@@ -115,7 +115,7 @@ def solve_npm(
 
             # the k=0 candidate is the efficient-matching heuristic, i.e. Pi^eff in (25)
             if k == 0:
-                optimizer.instance_summary.forced_lower_bound = branch_profit
+                optimizer.state.instance_summary.forced_lower_bound = branch_profit
 
             optimizer.output.subsection("Lower Bound Candidate")
             optimizer.output.metric("Objective", forced_lb_result.platform_profit)
@@ -126,13 +126,11 @@ def solve_npm(
             if optimizer.exceeds_global_lb(
                 forced_lb_result.platform_profit, optimizer.GLOBAL_LB_UPDATE_TOL
             ):
-                previous_lb = optimizer.best_lb
-                previous_ub = optimizer.best_ub
+                previous_lb = optimizer.state.best_lb
+                previous_ub = optimizer.state.best_ub
 
-                optimizer.best_lb = forced_lb_result.platform_profit
-                optimizer.best_lb_set = branch.min_cost_set
-                optimizer.best_lb_result = forced_lb_result
-                optimizer.instance_summary.npm_k = k
+                optimizer.state.set_incumbent(forced_lb_result, branch.min_cost_set)
+                optimizer.state.instance_summary.npm_k = k
 
                 optimizer.record_summary()
 
@@ -146,16 +144,16 @@ def solve_npm(
                 )
 
         except SearchTimeLimit:
-            optimizer.instance_summary.termination = "time_limit"
+            optimizer.state.instance_summary.termination = "time_limit"
             optimizer.output.status(
                 "Time limit reached mid-step; stopping network-prioritized search."
             )
             break
         finally:
-            optimizer.interruptible = False
+            optimizer.state.interruptible = False
 
-    previous_lb = optimizer.best_lb
-    previous_ub = optimizer.best_ub
+    previous_lb = optimizer.state.best_lb
+    previous_ub = optimizer.state.best_ub
 
     optimizer.record_summary()
 
@@ -175,11 +173,11 @@ def solve_efficient(optimizer: OptimizerProtocol) -> None:
     optimize payments for it. One primal solve; reports no upper bound of its own. Stops with
     no solution if the solve does not finish within the time limit.
     """
-    root_branch = Branch(optimizer.root_forced_match, optimizer.root_forced_unmatch)
+    root_branch = Branch(optimizer.state.root_forced_match, optimizer.state.root_forced_unmatch)
     if not optimizer.initialize_branch(root_branch):
         raise RuntimeError("The root branch is infeasible.")
 
-    optimizer.interruptible = True
+    optimizer.state.interruptible = True
     try:
         result = optimizer.solve_primal_for_branch(
             branch=root_branch,
@@ -189,19 +187,17 @@ def solve_efficient(optimizer: OptimizerProtocol) -> None:
         )
     except SearchTimeLimit:
         # a heuristic that cannot finish its single solve has no solution (censored)
-        optimizer.instance_summary.termination = "time_limit"
+        optimizer.state.instance_summary.termination = "time_limit"
         optimizer.output.status("Time limit reached before the efficient matching was priced.")
         return
     finally:
-        optimizer.interruptible = False
-    optimizer.instance_summary.forced_lower_bound = result.platform_profit
-    optimizer.instance_summary.efficient_set = sorted(root_branch.min_cost_set)
-    optimizer.instance_summary.efficient_cost = root_branch.min_cost
+        optimizer.state.interruptible = False
+    optimizer.state.instance_summary.forced_lower_bound = result.platform_profit
+    optimizer.state.instance_summary.efficient_set = sorted(root_branch.min_cost_set)
+    optimizer.state.instance_summary.efficient_cost = root_branch.min_cost
 
-    optimizer.best_lb = result.platform_profit
-    optimizer.best_lb_set = root_branch.min_cost_set
-    optimizer.best_lb_result = result
-    optimizer.instance_summary.termination = "complete"
+    optimizer.state.set_incumbent(result, root_branch.min_cost_set)
+    optimizer.state.instance_summary.termination = "complete"
     optimizer.record_summary()
 
     optimizer.output.subsection("Efficient-Matching Heuristic")
@@ -256,8 +252,8 @@ def solve_enumeration(
     U_0 = forced_ub_result.platform_profit
     C_0 = root_branch.min_cost
 
-    optimizer.instance_summary.forced_upper_bound = U_0
-    optimizer.best_ub = U_0
+    optimizer.state.instance_summary.forced_upper_bound = U_0
+    optimizer.state.best_ub = U_0
 
     # rank every set the matching oracle would accept by transportation cost, breaking
     # ties deterministically by the sorted member IDs
@@ -281,7 +277,7 @@ def solve_enumeration(
         U = U_0 - (cost - C_0)
         if (
             not optimizer.exceeds_global_lb(U, optimizer.BRANCH_PRUNE_TOL)
-            or relative_gap(optimizer.best_lb, U) <= optimizer.options.early_stop_threshold
+            or relative_gap(optimizer.state.best_lb, U) <= optimizer.options.early_stop_threshold
         ):
             stop_bound = U
             break
@@ -303,7 +299,7 @@ def solve_enumeration(
 
         # the minimum-cost set is the efficient-matching heuristic's candidate
         if branch.min_cost_set == root_branch.min_cost_set:
-            optimizer.instance_summary.forced_lower_bound = result.platform_profit
+            optimizer.state.instance_summary.forced_lower_bound = result.platform_profit
 
         optimizer.output.subsection(f"Candidate {n_evaluated}")
         optimizer.output.metric("Upper bound U(S)", U)
@@ -311,12 +307,10 @@ def solve_enumeration(
 
         # update global lower bound if this set beats the incumbent
         if optimizer.exceeds_global_lb(result.platform_profit, optimizer.GLOBAL_LB_UPDATE_TOL):
-            previous_lb = optimizer.best_lb
-            previous_ub = optimizer.best_ub
+            previous_lb = optimizer.state.best_lb
+            previous_ub = optimizer.state.best_ub
 
-            optimizer.best_lb = result.platform_profit
-            optimizer.best_lb_set = branch.min_cost_set
-            optimizer.best_lb_result = result
+            optimizer.state.set_incumbent(result, branch.min_cost_set)
 
             optimizer.record_summary()
 
@@ -329,15 +323,17 @@ def solve_enumeration(
                 fill=".",
             )
 
-    previous_lb = optimizer.best_lb
-    previous_ub = optimizer.best_ub
+    previous_lb = optimizer.state.best_lb
+    previous_ub = optimizer.state.best_ub
 
     # evaluated sets cannot exceed the incumbent; unvisited sets are bounded by stop_bound
     if stop_bound is None:
-        optimizer.best_ub = optimizer.best_lb
+        optimizer.state.best_ub = optimizer.state.best_lb
         status = "All candidate sets evaluated"
     else:
-        optimizer.best_ub = min(optimizer.best_ub, max(optimizer.best_lb, stop_bound))
+        optimizer.state.best_ub = min(
+            optimizer.state.best_ub, max(optimizer.state.best_lb, stop_bound)
+        )
         status = "Remaining candidate sets cannot improve on the incumbent"
 
     optimizer.record_summary()
@@ -352,7 +348,7 @@ def solve_enumeration(
         fill="=",
     )
 
-    if optimizer.best_lb_result is None:
+    if optimizer.state.best_lb_result is None:
         raise RuntimeError("No primal solution has been found.")
 
 
@@ -375,7 +371,7 @@ def solve_paper_bnb(
     """
 
     # start from the root, with any restrictions passed to Optimizer.solve
-    root_branch = Branch(optimizer.root_forced_match, optimizer.root_forced_unmatch)
+    root_branch = Branch(optimizer.state.root_forced_match, optimizer.state.root_forced_unmatch)
     branches_to_evaluate = [root_branch]
     active_branches = []
 
@@ -391,7 +387,7 @@ def solve_paper_bnb(
             # any node may be abandoned mid-solve: the node is discarded, and the incumbent,
             # the cuts added so far and best_ub all remain valid. If the root itself is
             # abandoned there is no incumbent and the method has no solution (censored).
-            optimizer.interruptible = True
+            optimizer.state.interruptible = True
             try:
                 branch_solution = solve_branch_paper_bnb(
                     optimizer=optimizer,
@@ -402,16 +398,16 @@ def solve_paper_bnb(
                 timed_out = True
                 break
             finally:
-                optimizer.interruptible = False
+                optimizer.state.interruptible = False
             if branch_solution.status in ["stop", "infeasible"]:
                 continue
             elif branch_solution.status in ["active"]:
                 active_branches.append(branch_solution)
 
         if timed_out:
-            optimizer.instance_summary.termination = "time_limit"
-            previous_lb = optimizer.best_lb
-            previous_ub = optimizer.best_ub
+            optimizer.state.instance_summary.termination = "time_limit"
+            previous_lb = optimizer.state.best_lb
+            previous_ub = optimizer.state.best_ub
             optimizer.record_summary()
             print_bound_update(
                 optimizer,
@@ -426,11 +422,11 @@ def solve_paper_bnb(
         # terminate if no more active branches; every remaining node has been resolved
         # (pruned or closed with no candidate left), so the incumbent is proven optimal
         if not active_branches:
-            optimizer.instance_summary.termination = "optimal"
-            previous_lb = optimizer.best_lb
-            previous_ub = optimizer.best_ub
+            optimizer.state.instance_summary.termination = "optimal"
+            previous_lb = optimizer.state.best_lb
+            previous_ub = optimizer.state.best_ub
 
-            optimizer.best_ub = optimizer.best_lb
+            optimizer.state.best_ub = optimizer.state.best_lb
 
             optimizer.record_summary()
 
@@ -445,19 +441,19 @@ def solve_paper_bnb(
 
             break
 
-        optimizer.best_ub = min(
+        optimizer.state.best_ub = min(
             max(branch_solution.upper_bound for branch_solution in active_branches),
-            optimizer.best_ub
+            optimizer.state.best_ub
         )
 
         # terminate if optimality gap is small enough
         if (
-            relative_gap(optimizer.best_lb, optimizer.best_ub)
+            relative_gap(optimizer.state.best_lb, optimizer.state.best_ub)
             <= optimizer.options.early_stop_threshold
         ):
-            optimizer.instance_summary.termination = "early_stop"
-            previous_lb = optimizer.best_lb
-            previous_ub = optimizer.best_ub
+            optimizer.state.instance_summary.termination = "early_stop"
+            previous_lb = optimizer.state.best_lb
+            previous_ub = optimizer.state.best_ub
 
             optimizer.record_summary()
 
@@ -480,11 +476,11 @@ def solve_paper_bnb(
         # terminate if no more active branches; every remaining node has been resolved
         # (pruned or closed with no candidate left), so the incumbent is proven optimal
         if not active_branches:
-            optimizer.instance_summary.termination = "optimal"
-            previous_lb = optimizer.best_lb
-            previous_ub = optimizer.best_ub
+            optimizer.state.instance_summary.termination = "optimal"
+            previous_lb = optimizer.state.best_lb
+            previous_ub = optimizer.state.best_ub
 
-            optimizer.best_ub = optimizer.best_lb
+            optimizer.state.best_ub = optimizer.state.best_lb
 
             optimizer.record_summary()
 
@@ -511,11 +507,11 @@ def solve_paper_bnb(
             if branch.upper_bound > current_max_upper_bound:
                 current_max_upper_bound = branch.upper_bound
 
-        if current_max_upper_bound < optimizer.best_ub:
-            previous_lb = optimizer.best_lb
-            previous_ub = optimizer.best_ub
+        if current_max_upper_bound < optimizer.state.best_ub:
+            previous_lb = optimizer.state.best_lb
+            previous_ub = optimizer.state.best_ub
 
-            optimizer.best_ub = current_max_upper_bound
+            optimizer.state.best_ub = current_max_upper_bound
 
             optimizer.record_summary()
 
@@ -559,7 +555,10 @@ def solve_paper_bnb(
 
         branches_to_evaluate = [left_branch, right_branch]
 
-    if optimizer.best_lb_result is None and optimizer.instance_summary.termination != "time_limit":
+    if (
+        optimizer.state.best_lb_result is None
+        and optimizer.state.instance_summary.termination != "time_limit"
+    ):
         raise RuntimeError("No primal solution has been found.")
 
 
@@ -585,7 +584,7 @@ def solve_branch_paper_bnb(
         BranchSolution: branch solve status and solution summary.
     """
 
-    if not optimizer.rng:
+    if not optimizer.state.rng:
         raise RuntimeError("RNG not initialized.")
     
     if not optimizer.initialize_branch(branch):
@@ -606,20 +605,18 @@ def solve_branch_paper_bnb(
 
     # update lower bound if evaluating root
     if not branch.forced_match and not branch.forced_unmatch:
-        optimizer.instance_summary.forced_lower_bound = forced_lb_result.platform_profit
-        optimizer.instance_summary.efficient_set = sorted(branch.min_cost_set)
-        optimizer.instance_summary.efficient_cost = branch.min_cost
+        optimizer.state.instance_summary.forced_lower_bound = forced_lb_result.platform_profit
+        optimizer.state.instance_summary.efficient_set = sorted(branch.min_cost_set)
+        optimizer.state.instance_summary.efficient_cost = branch.min_cost
 
     # update global lower bound if forced lower bound is tighter (found a better feasible sol'n)
     if optimizer.exceeds_global_lb(
         forced_lb_result.platform_profit, optimizer.GLOBAL_LB_UPDATE_TOL
     ):
-        previous_lb = optimizer.best_lb
-        previous_ub = optimizer.best_ub
+        previous_lb = optimizer.state.best_lb
+        previous_ub = optimizer.state.best_ub
 
-        optimizer.best_lb = forced_lb_result.platform_profit
-        optimizer.best_lb_set = branch.min_cost_set
-        optimizer.best_lb_result = forced_lb_result
+        optimizer.state.set_incumbent(forced_lb_result, branch.min_cost_set)
 
         optimizer.record_summary()
 
@@ -658,13 +655,13 @@ def solve_branch_paper_bnb(
 
     # update upper bound if evaluating root
     if not branch.forced_match and not branch.forced_unmatch:
-        optimizer.instance_summary.forced_upper_bound = forced_ub_result.platform_profit
+        optimizer.state.instance_summary.forced_upper_bound = forced_ub_result.platform_profit
 
     # prune branch early if upper bound cannot beat existing integer solution.
     can_improve = optimizer.exceeds_global_lb(
         forced_ub_result.platform_profit, optimizer.BRANCH_PRUNE_TOL
     )
-    optimizer.output.metric("Global lower bound", optimizer.best_lb)
+    optimizer.output.metric("Global lower bound", optimizer.state.best_lb)
     optimizer.output.metric("Improvement tolerance", optimizer.BRANCH_PRUNE_TOL)
     optimizer.output.metric("Decision", "Retain" if can_improve else "Prune")
 
@@ -675,10 +672,10 @@ def solve_branch_paper_bnb(
         )
 
         if not branch.forced_match and not branch.forced_unmatch:
-            previous_lb = optimizer.best_lb
-            previous_ub = optimizer.best_ub
+            previous_lb = optimizer.state.best_lb
+            previous_ub = optimizer.state.best_ub
 
-            optimizer.best_ub = min(optimizer.best_ub, forced_ub_result.platform_profit)
+            optimizer.state.best_ub = min(optimizer.state.best_ub, forced_ub_result.platform_profit)
             optimizer.record_summary()
 
             print_bound_update(
@@ -716,7 +713,7 @@ def solve_branch_paper_bnb(
             intermediary_profits = max_farmer_welfare_int_profits
         else:
             intermediary_profits = {
-                intermediary_id: optimizer.rng.uniform(0, 1)
+                intermediary_id: optimizer.state.rng.uniform(0, 1)
                 if max_farmer_welfare_int_profits[intermediary_id] > optimizer.RANDOM_BRANCH_TOL
                 else 0.0
                 for intermediary_id in optimizer.intermediary_ids
@@ -779,7 +776,7 @@ def solve_lagrangian_bnp(
             if optimizer.time_limit_reached():
                 timed_out = True
                 break
-            optimizer.interruptible = True
+            optimizer.state.interruptible = True
             try:
                 branch_solution = solve_branch_lagrangian_bnp(
                     optimizer=optimizer,
@@ -789,16 +786,16 @@ def solve_lagrangian_bnp(
                 timed_out = True
                 break
             finally:
-                optimizer.interruptible = False
+                optimizer.state.interruptible = False
             if branch_solution.status in ["stop", "integral", "infeasible"]:
                 continue
             elif branch_solution.status in ["fractional"]:
                 active_branches.append(branch_solution)
 
         if timed_out:
-            optimizer.instance_summary.termination = "time_limit"
-            previous_lb = optimizer.best_lb
-            previous_ub = optimizer.best_ub
+            optimizer.state.instance_summary.termination = "time_limit"
+            previous_lb = optimizer.state.best_lb
+            previous_ub = optimizer.state.best_ub
             optimizer.record_summary()
             print_bound_update(
                 optimizer,
@@ -812,11 +809,11 @@ def solve_lagrangian_bnp(
 
         # terminate if no more active branches
         if not active_branches:
-            optimizer.instance_summary.termination = "optimal"
-            previous_lb = optimizer.best_lb
-            previous_ub = optimizer.best_ub
+            optimizer.state.instance_summary.termination = "optimal"
+            previous_lb = optimizer.state.best_lb
+            previous_ub = optimizer.state.best_ub
 
-            optimizer.best_ub = optimizer.best_lb
+            optimizer.state.best_ub = optimizer.state.best_lb
 
             optimizer.record_summary()
 
@@ -831,19 +828,19 @@ def solve_lagrangian_bnp(
 
             break
 
-        optimizer.best_ub = min(
+        optimizer.state.best_ub = min(
             max(branch_solution.upper_bound for branch_solution in active_branches),
-            optimizer.best_ub
+            optimizer.state.best_ub
         )
 
         # terminate if optimality gap is small enough
         if (
-            relative_gap(optimizer.best_lb, optimizer.best_ub) 
+            relative_gap(optimizer.state.best_lb, optimizer.state.best_ub) 
             <= optimizer.options.early_stop_threshold
         ):
-            optimizer.instance_summary.termination = "early_stop"
-            previous_lb = optimizer.best_lb
-            previous_ub = optimizer.best_ub
+            optimizer.state.instance_summary.termination = "early_stop"
+            previous_lb = optimizer.state.best_lb
+            previous_ub = optimizer.state.best_ub
             
             optimizer.record_summary()
 
@@ -865,11 +862,11 @@ def solve_lagrangian_bnp(
 
         # terminate if no more active branches
         if not active_branches:
-            optimizer.instance_summary.termination = "optimal"
-            previous_lb = optimizer.best_lb
-            previous_ub = optimizer.best_ub
+            optimizer.state.instance_summary.termination = "optimal"
+            previous_lb = optimizer.state.best_lb
+            previous_ub = optimizer.state.best_ub
 
-            optimizer.best_ub = optimizer.best_lb
+            optimizer.state.best_ub = optimizer.state.best_lb
 
             optimizer.record_summary()
 
@@ -894,11 +891,11 @@ def solve_lagrangian_bnp(
             if branch_solution.upper_bound > current_max_upper_bound:
                 current_max_upper_bound = branch_solution.upper_bound
 
-        if current_max_upper_bound < optimizer.best_ub:
-            previous_lb = optimizer.best_lb
-            previous_ub = optimizer.best_ub
+        if current_max_upper_bound < optimizer.state.best_ub:
+            previous_lb = optimizer.state.best_lb
+            previous_ub = optimizer.state.best_ub
 
-            optimizer.best_ub = current_max_upper_bound
+            optimizer.state.best_ub = current_max_upper_bound
 
             optimizer.record_summary()
 
@@ -941,7 +938,10 @@ def solve_lagrangian_bnp(
 
         branches_to_evaluate = [left_branch, right_branch]
 
-    if optimizer.best_lb_result is None and optimizer.instance_summary.termination != "time_limit":
+    if (
+        optimizer.state.best_lb_result is None
+        and optimizer.state.instance_summary.termination != "time_limit"
+    ):
         raise RuntimeError("No primal solution has been found.")
 
 
@@ -976,16 +976,14 @@ def solve_branch_lagrangian_bnp(
 
     # update lower bound if evaluating root
     if not branch.forced_match and not branch.forced_unmatch:
-        optimizer.instance_summary.forced_lower_bound = forced_lb_result.platform_profit
+        optimizer.state.instance_summary.forced_lower_bound = forced_lb_result.platform_profit
 
     # update global lower bound if forced lower bound is tighter
     if optimizer.exceeds_global_lb(forced_lb_platform_profit, optimizer.GLOBAL_LB_UPDATE_TOL):
-        previous_lb = optimizer.best_lb
-        previous_ub = optimizer.best_ub
+        previous_lb = optimizer.state.best_lb
+        previous_ub = optimizer.state.best_ub
 
-        optimizer.best_lb = forced_lb_platform_profit
-        optimizer.best_lb_set = branch.min_cost_set
-        optimizer.best_lb_result = forced_lb_result
+        optimizer.state.set_incumbent(forced_lb_result, branch.min_cost_set)
 
         optimizer.record_summary()
 
@@ -1018,7 +1016,7 @@ def solve_branch_lagrangian_bnp(
     can_improve = optimizer.exceeds_global_lb(
         forced_ub_solution.platform_profit, optimizer.BRANCH_PRUNE_TOL
     )
-    optimizer.output.metric("Global lower bound", optimizer.best_lb)
+    optimizer.output.metric("Global lower bound", optimizer.state.best_lb)
     optimizer.output.metric("Improvement tolerance", optimizer.BRANCH_PRUNE_TOL)
     optimizer.output.metric("Decision", "Retain" if can_improve else "Prune")
     if not can_improve:
@@ -1060,7 +1058,7 @@ def solve_branch_lagrangian_bnp(
     can_improve = optimizer.exceeds_global_lb(
         primal_result.platform_profit, optimizer.BRANCH_PRUNE_TOL
     )
-    optimizer.output.metric("Global lower bound", optimizer.best_lb)
+    optimizer.output.metric("Global lower bound", optimizer.state.best_lb)
     optimizer.output.metric("Improvement tolerance", optimizer.BRANCH_PRUNE_TOL)
     optimizer.output.metric("Decision", "Retain" if can_improve else "Prune")
 
@@ -1093,18 +1091,15 @@ def solve_branch_lagrangian_bnp(
         if optimizer.exceeds_global_lb(
             primal_result.platform_profit, optimizer.GLOBAL_LB_UPDATE_TOL
         ):
-            previous_lb = optimizer.best_lb
-            previous_ub = optimizer.best_ub
+            previous_lb = optimizer.state.best_lb
+            previous_ub = optimizer.state.best_ub
 
-            optimizer.best_lb = primal_result.platform_profit
-            optimizer.best_lb_set = frozenset(
-                {
-                    intermediary_id
-                    for intermediary_id, probability in intermediary_probabilities.items()
-                    if probability > 1 - optimizer.INT_TOL
-                }
+            matched_set = frozenset(
+                intermediary_id
+                for intermediary_id, probability in intermediary_probabilities.items()
+                if probability > 1 - optimizer.INT_TOL
             )
-            optimizer.best_lb_result = primal_result
+            optimizer.state.set_incumbent(primal_result, matched_set)
 
             optimizer.record_summary()
 
@@ -1161,8 +1156,8 @@ def format_bound_transition(old: float, new: float, precision: int = 3) -> str:
 def print_bound_update(
     optimizer, *, title: str, status: str, previous_lb: float, previous_ub: float, fill: str = "-"
 ) -> None:
-    new_lb = optimizer.best_lb
-    new_ub = optimizer.best_ub
+    new_lb = optimizer.state.best_lb
+    new_ub = optimizer.state.best_ub
 
     previous_abs_gap = (
         previous_ub - previous_lb

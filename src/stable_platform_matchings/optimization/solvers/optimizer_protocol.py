@@ -1,25 +1,20 @@
 from typing import Mapping, Protocol
 
-import numpy as np
-
 from ...domain.instance import Instance
-from ...reporting.containers import BranchDualResult, BranchPrimalResult, InstanceSummary
+from ...reporting.containers import BranchDualResult, BranchPrimalResult
 from ...reporting.printer import Printer
 from ..branch import Branch
 from ..options import OptimizerParams, SolverOptions
+from ..search_state import SearchState
 
 
 class OptimizerProtocol(Protocol):
-    best_lb: float
-    best_ub: float
-    best_lb_set: frozenset[str] | None
-    best_lb_result: BranchPrimalResult | None
+    """What the search strategies use of the Optimizer."""
 
-    oracle_calls: list[int]
-    total_oracle_calls: int
+    # the state of the current solve: pools, bounds, incumbent, summary, counters
+    state: SearchState
+
     options: SolverOptions
-    instance_summary: InstanceSummary
-
     params: OptimizerParams
     output: Printer
     instance: Instance
@@ -34,12 +29,6 @@ class OptimizerProtocol(Protocol):
     # set per solve, not at construction
     epsilons: Mapping[str, float]
     status_quo_quantities: dict[str, float]
-    root_forced_match: frozenset[str]
-    root_forced_unmatch: frozenset[str]
-
-
-    rng: np.random.Generator | None
-    interruptible: bool
 
     INT_TOL = 1e-9
     BRANCH_PRUNE_TOL = 1.0
