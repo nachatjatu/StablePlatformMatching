@@ -1,0 +1,131 @@
+"""
+Internal consistency of the optimizer on a small case-study instance (c11_d07: 14 farmers,
+12 intermediaries), with ambiguity levels and fixed costs chosen so the optimum is not the
+minimum-cost matching.
+
+1. Primal-dual agreement. For a branch, `solve_dual_for_branch` (columns: intermediary sets)
+   and `solve_primal_for_branch(sol_type="exact")` (rows: stability cuts) are alternated, as
+   in lagrangian_bnp, until neither adds anything. Both LPs then have the same sets and the
+   same routes, and are each other's duals: their objectives must agree. Checked on the root
+   and on forced-match / forced-unmatch branches, with and without structured payments,
+   dominance constraints and payments to unmatched intermediaries.
+2. Strategy agreement. The exact strategies (paper_bnb, paper_bnb_random, lagrangian_bnp,
+   enumeration) find the same optimal profit; the heuristics (efficient, npm_capped,
+   npm_uncapped) find feasible matchings, so no more than it.
+
+Money is compared with an absolute tolerance of 1e-7 of the fruit value V.
+
+Needs the road graph and data/case_study_instances_12_cap (skipped otherwise). Slow (about
+twenty seconds): run with
+    python3 -m pytest tests/test_optimizer_consistency.py -m slow -q
+"""
+
+from __future__ import annotations
+
+import pickle
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+GRAPH_PATH = REPO_ROOT / "data" / "graph_0-14960_00_new.pickle"
+INSTANCE_PATH = REPO_ROOT / "data" / "case_study_instances_12_cap" / "c11_d07.yaml"
+MONEY_TOL = 1e-7  # share of V
+
+pytestmark = [
+    pytest.mark.slow,
+    pytest.mark.skipif(not (GRAPH_PATH.is_file() and INSTANCE_PATH.is_file()),
+                       reason="needs the road graph and data/case_study_instances_12_cap"),
+]
+
+OPTION_VARIANTS = {
+    "plain": {},
+    "structured": {"structured_farmer_payments": True},
+    "dominance": {"dominance_constraints": True},
+    "pay_unmatched": {"pay_unmatched": True},
+    "structured_dominance": {"structured_farmer_payments": True, "dominance_constraints": True},
+}
+
+
+@pytest.fixture(scope="module")
+def setup():
+    from stable_platform_matchings.domain.instance import Instance
+    from stable_platform_matchings.graphs.road_graphs import RoadGraph
+    from stable_platform_matchings.optimization.optimizer import Optimizer
+    from stable_platform_matchings.optimization.options import OptimizerParams
+
+    with GRAPH_PATH.open("rb") as file:
+        graph = RoadGraph(pickle.load(file))
+    instance = Instance.from_yaml(INSTANCE_PATH)
+    instance.set_graph(graph, tree_terminals="farmers")
+    ids = [t.id for t in instance.intermediaries]
+    het = {t: 40000.0 * ((i * 7) % 5) - 30000.0 for i, t in enumerate(ids)}
+    optimizer = Optimizer(instance=instance, params=OptimizerParams(
+        het_costs=het, backend="gurobi", vrp_mode="exact", threads=1, verbose=False))
+    epsilons = {t: 4.0 * (0.5 + (i % 3) * 0.5) for i, t in enumerate(ids)}
+    fruit_value = instance.fruit_price_per_ton * sum(f.quantity for f in instance.farmers)
+    return optimizer, ids, epsilons, MONEY_TOL * fruit_value
+
+
+def options(strategy: str, **switches):
+    from stable_platform_matchings.optimization.options import SolverOptions
+
+    # early_stop_threshold=0: the exact strategies run to proven optimality (the default,
+    # inf, stops branch-and-bound at the root)
+    return SolverOptions(strategy=strategy, seed=7, hist_set_method="instance_farmers",
+                         early_stop_threshold=0.0, stabilize_final_solution=True, **switches)
+
+
+def primal_dual_fixed_point(optimizer, branch, max_rounds: int = 50) -> tuple[float, float]:
+    """Alternate dual (columns) and primal (cuts) solves until neither adds anything."""
+    for _ in range(max_rounds):
+        dual = optimizer.solve_dual_for_branch(branch)
+        primal = optimizer.solve_primal_for_branch(
+            branch, sol_type="exact",
+            compute_intermediary_welfare=False, compute_farmer_welfare=False,
+        )
+        if dual.n_added_columns == 0 and primal.primary_n_added_rows == 0:
+            return primal.platform_profit, dual.objective_value
+    raise AssertionError(f"no primal-dual fixed point within {max_rounds} rounds")
+
+
+@pytest.mark.parametrize("variant", OPTION_VARIANTS)
+def test_primal_and_dual_agree(setup, variant):
+    from stable_platform_matchings.optimization.branch import Branch
+
+    optimizer, ids, epsilons, tol = setup
+    # a solve sets the options, ambiguity levels and historical sets the branch LPs use
+    optimizer.solve(options("paper_bnb", **OPTION_VARIANTS[variant]), epsilons=epsilons)
+
+    branches = [Branch(set(), set())]
+    branches += [Branch({t}, set()) for t in ids[:3]]
+    branches += [Branch(set(), {t}) for t in ids[:3]]
+    gaps = {}
+    for branch in branches:
+        if not optimizer.initialize_branch(branch):
+            continue
+        primal, dual = primal_dual_fixed_point(optimizer, branch)
+        gaps[(tuple(sorted(branch.forced_match)), tuple(sorted(branch.forced_unmatch)))] = (
+            primal, dual
+        )
+    assert gaps, "every branch was infeasible"
+    bad = {b: pd for b, pd in gaps.items() if abs(pd[0] - pd[1]) > tol}
+    assert not bad, f"primal != dual: {bad}"
+
+
+def test_strategies_agree(setup):
+    optimizer, _, epsilons, tol = setup
+    profit = {}
+    for strategy in ["paper_bnb", "paper_bnb_random", "lagrangian_bnp", "enumeration",
+                     "efficient", "npm_capped", "npm_uncapped"]:
+        summary = optimizer.solve(options(strategy), epsilons=epsilons)
+        assert summary.termination != "time_limit", strategy
+        profit[strategy] = summary.platform_solve_result.platform_profit
+
+    optimum = profit["paper_bnb"]
+    for strategy in ["paper_bnb_random", "lagrangian_bnp", "enumeration"]:
+        assert profit[strategy] == pytest.approx(optimum, abs=tol), strategy
+    for strategy in ["efficient", "npm_capped", "npm_uncapped"]:
+        assert profit[strategy] <= optimum + tol, strategy
+    # the instance is meant to exercise branching: the optimum beats the min-cost matching
+    assert optimum > profit["efficient"] + tol

@@ -273,11 +273,14 @@ def solve_enumeration(
     n_evaluated = 0
     stop_bound = None
     for cost, members in candidates:
-        # every remaining candidate has cost >= this one, hence bound <= U
+        # every remaining candidate has cost >= this one, hence bound <= U. The gap test
+        # needs an incumbent: like the branch-and-bound root, the first candidate is always
+        # evaluated (relative_gap is inf without one, and inf <= inf for threshold inf)
         U = U_0 - (cost - C_0)
-        if (
-            not optimizer.exceeds_global_lb(U, optimizer.BRANCH_PRUNE_TOL)
-            or relative_gap(optimizer.state.best_lb, U) <= optimizer.options.early_stop_threshold
+        has_incumbent = optimizer.state.best_lb_result is not None
+        if not optimizer.exceeds_global_lb(U, optimizer.BRANCH_PRUNE_TOL) or (
+            has_incumbent
+            and relative_gap(optimizer.state.best_lb, U) <= optimizer.options.early_stop_threshold
         ):
             stop_bound = U
             break
