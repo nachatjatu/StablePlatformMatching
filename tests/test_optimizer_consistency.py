@@ -195,3 +195,21 @@ def test_lazy_routing_costs_find_larger_fleets():
     assert best_k > optimizer.min_cost_trucks
     assert len(branch.min_cost_set) == best_k
     assert branch.min_cost == pytest.approx(best_cost, rel=1e-12)
+
+
+def test_worst_case_deviation_includes_the_empty_schedule(setup):
+    """Not deviating (the empty schedule, profit -sigma_t) is always feasible (Assumption 1),
+    so the worst-case deviation is bounded below by -sigma_t, also for an intermediary with no
+    historical farmers and no profitable route; the worst-case distribution, the empty
+    schedule included, sums to one."""
+    optimizer, ids, epsilons, tol = setup
+    summary = optimizer.solve(options("paper_bnb"), epsilons=epsilons)
+    payments = summary.platform_solve_result.primary_result.farmer_payments
+    instance = optimizer.instance
+    no_history = [t for t in ids if not any(f.intermediary_id == t for f in instance.farmers)]
+    assert no_history, "the instance should have an intermediary with no historical farmers"
+    for t in ids:
+        result = optimizer.worst_case_deviation(t, payments, epsilons[t])
+        sigma = optimizer.het_costs[t] + instance.truck_fixed_cost
+        assert result.profit >= -sigma - tol, t
+        assert sum(p for _, _, p in result.routes) == pytest.approx(1.0, abs=1e-6), t
