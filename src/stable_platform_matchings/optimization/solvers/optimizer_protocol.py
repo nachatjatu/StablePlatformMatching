@@ -4,7 +4,7 @@ from ...domain.instance import Instance
 from ...reporting.containers import BranchDualResult, BranchPrimalResult
 from ...reporting.printer import Printer
 from ..branch import Branch
-from ..options import OptimizerParams, SolverOptions
+from ..options import OptimizerParams, SolverOptions, Tolerances
 from ..search_state import SearchState
 
 
@@ -15,6 +15,7 @@ class OptimizerProtocol(Protocol):
     state: SearchState
 
     options: SolverOptions
+    tol: Tolerances  # money tolerances, relative to the fruit value
     params: OptimizerParams
     output: Printer
     instance: Instance
@@ -31,9 +32,6 @@ class OptimizerProtocol(Protocol):
     status_quo_quantities: dict[str, float]
 
     INT_TOL = 1e-9
-    BRANCH_PRUNE_TOL = 1.0
-    GLOBAL_LB_UPDATE_TOL = 1e-9
-    RANDOM_BRANCH_TOL = 1.0
 
     def initialize_branch(self, branch: Branch) -> bool: ...
 

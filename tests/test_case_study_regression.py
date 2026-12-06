@@ -15,7 +15,10 @@ scenario the test compares the outcomes that are unique in theory:
 
 Farmer payments are not compared: they are not unique and vary with LP threading (see the
 solver-nondeterminism note). Money is compared with an absolute tolerance of 1e-7 of the
-scenario's fruit value V.
+scenario's fruit value V, except the welfare extremes (1e-5 V): they are optimized over
+solutions within the re-optimization slack of Pi* (Tolerances.primary_objective), and move by
+up to ~2000x a change in that slack (the saved run used 1 Rp, now 1e-8 V; the extremes then
+differ by up to 2e-6 V).
 
 Needs data/ and results/ (skipped otherwise). Slow (a few minutes): run with
     python3 -m pytest tests/test_case_study_regression.py -m slow -q
@@ -42,6 +45,7 @@ EPS_BARS = [1.0, 3.0, 5.0, 8.0]
 KAPPA_DEVS = [0.5, 2.0]
 KAPPA_COSTS = [1.0, 2.0]
 MONEY_TOL = 1e-7  # share of V
+WELFARE_TOL = 1e-5  # share of V, for the welfare extremes
 
 pytestmark = [
     pytest.mark.slow,
@@ -117,7 +121,7 @@ def compare(saved: dict, new: dict) -> list[str]:
     tol = MONEY_TOL * saved["fruit_value"]
     diffs = []
 
-    def money(label, a, b):
+    def money(label, a, b, tol=tol):
         if (a is None) != (b is None) or (a is not None and abs(a - b) > tol):
             diffs.append(f"{label}: saved {a}, new {b}")
 
@@ -128,7 +132,8 @@ def compare(saved: dict, new: dict) -> list[str]:
     same("status", saved["status"], new["status"])
     money("Pi*", saved["opt"]["profit"], new["opt"]["profit"])
     for key in ["WF_min", "WF_max", "WT_min", "WT_max"]:
-        money(key, (saved["welfare_bounds"] or {}).get(key), (new["welfare_bounds"] or {}).get(key))
+        money(key, (saved["welfare_bounds"] or {}).get(key), (new["welfare_bounds"] or {}).get(key),
+              tol=WELFARE_TOL * saved["fruit_value"])
     money("Pi_eff", saved["eff"]["profit"], new["eff"]["profit"])
     same("y_eff", saved["eff"]["matched"], new["eff"]["matched"])
     for h in ["npm", "npm_capped"]:

@@ -1,7 +1,7 @@
 import warnings
 from dataclasses import dataclass
 from numbers import Real
-from typing import Literal, Mapping
+from typing import ClassVar, Literal, Mapping
 
 import gurobipy as gp
 
@@ -147,6 +147,43 @@ def validate_epsilons(
             raise TypeError(f"epsilon[{intermediary_id!r}] must be numeric.")
         if epsilon < 0:
             raise ValueError(f"epsilon[{intermediary_id!r}] must be nonnegative.")
+
+
+@dataclass(frozen=True, slots=True)
+class Tolerances:
+    """
+    Money tolerances of the optimizer, in the instance's currency. Each is a fixed share of
+    the instance's fruit value V = p * sum_f q_f (`for_fruit_value`), so they scale with the
+    instance and do not depend on its currency unit.
+
+    Attributes:
+        cut: a route is cut when its deviation profit exceeds kappa by more than this.
+        column: a set is priced into the dual when it violates its constraint by more.
+        primary_objective: slack of the welfare re-optimizations below the optimal profit.
+        branch_prune: a branch is kept only if its bound beats the incumbent by more.
+        random_branch: payment above which an intermediary counts as paid (random
+            branching).
+        lb_update: an incumbent is replaced only by a profit higher by more than this
+            (a few units in the last place of V: a strict improvement, up to rounding).
+    """
+
+    REL_TOL: ClassVar[float] = 1e-8
+    LB_UPDATE_REL_TOL: ClassVar[float] = 1e-15
+
+    cut: float
+    column: float
+    primary_objective: float
+    branch_prune: float
+    random_branch: float
+    lb_update: float
+
+    @classmethod
+    def for_fruit_value(cls, fruit_value: float) -> "Tolerances":
+        tol = cls.REL_TOL * fruit_value
+        return cls(
+            cut=tol, column=tol, primary_objective=tol, branch_prune=tol,
+            random_branch=tol, lb_update=cls.LB_UPDATE_REL_TOL * fruit_value,
+        )
 
 
 @dataclass(frozen=True, slots=True)
