@@ -1,3 +1,4 @@
+import math
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields, replace
@@ -157,8 +158,6 @@ class Optimizer:
 
         self.routing_cost_by_truck_count = self._initialize_routing_cost_by_truck_count()
 
-        self.min_trucks = min(self.routing_cost_by_truck_count)
-        self.max_trucks = max(self.routing_cost_by_truck_count)
 
         self.het_costs: Mapping[str, float] = params.het_costs
 
@@ -1643,21 +1642,27 @@ class Optimizer:
         return dominance_relations
 
     def _initialize_routing_cost_by_truck_count(self) -> dict[int, float]:
-        """Compute an initial set of matchings by solving simple VRPs.
+        """
+        Routing cost C(k) of serving every farmer with exactly k trucks, for the truck counts
+        the min-cost oracle considers.
 
-        The method solves a sequence of vehicle routing problems with
-        increasing minimum truck counts to populate ``self.base_matchings``.
-        These provide starting points for column generation.  The results are
-        also used to determine ``min_trucks`` and ``max_trucks``.
+        The cheapest fleet (k0 trucks, from a VRP over 1..max_fleet_size trucks) is solved
+        first. Smaller fleets cost more to route but may still be cheapest once the
+        intermediaries' fixed costs are added, so every count below k0 is solved exactly,
+        down to the capacity bound ceil(total quantity / truck capacity) or the first
+        infeasible count. Counts above k0 are filled up to k0 + N_MATCHINGS - 1 (capped at
+        max_fleet_size): solved exactly, or extrapolated by the truck fixed cost in
+        approximate VRP mode; `_ensure_routing_costs_up_to` adds more on demand.
+
+        Sets `routing_matching_by_truck_count` (the routes behind each exact cost) and
+        `min_cost_trucks` (k0).
 
         Returns:
-            dict[int, Matching]: a dict that associates the number of trucks with
-                a Matching corresponding to it.
+            dict[int, float]: routing cost by truck count, in increasing truck count.
         """
 
         self.output.section("VRP Initialization")
 
-        # solve for min cost matchin
         self.output.subsection("Solving for minimum cost matching")
         min_cost_matching = self.vrp_solver.solve(
             n_vehicles_lower_bound=1,
@@ -1667,9 +1672,40 @@ class Optimizer:
             mip_gap=self.params.vrp_mip_gap,
         )
         min_trucks = len(min_cost_matching.routes)
+        self.min_cost_trucks = min_trucks
 
         self.output.metric("Minimum-cost objective", min_cost_matching.cost)
         self.output.metric("Trucks used", min_trucks, precision=0)
+
+        # the routes behind each exact routing cost (approximate costs have none)
+        self.routing_matching_by_truck_count = {min_trucks: min_cost_matching}
+
+        # fewer trucks than the cheapest fleet: exact solves down to the capacity bound
+        total_quantity = sum(farmer.quantity for farmer in self.instance.farmers)
+        capacity_bound = max(1, math.ceil(
+            (total_quantity - Route.CAPACITY_TOL) / self.instance.truck_capacity_tons
+        ))
+        smaller_fleet_costs = {}
+        for n_trucks in range(min_trucks - 1, capacity_bound - 1, -1):
+            self.output.subsubsection(f"Number of Trucks = {n_trucks}")
+            matching = self.vrp_solver.solve(
+                n_vehicles_lower_bound=n_trucks,
+                n_vehicles_upper_bound=n_trucks,
+                threads=self.params.threads,
+                time_limit_seconds=self.params.vrp_time_limit_seconds,
+                mip_gap=self.params.vrp_mip_gap,
+                allow_infeasible=True,
+            )
+            if matching is None:  # fewer trucks cannot carry every farmer either
+                self.output.metric("Cost", "infeasible")
+                break
+            self.output.metric("Cost", matching.cost, precision=0)
+            smaller_fleet_costs[n_trucks] = matching.cost
+            self.routing_matching_by_truck_count[n_trucks] = matching
+
+        routing_cost_by_truck_count = {
+            n_trucks: smaller_fleet_costs[n_trucks] for n_trucks in sorted(smaller_fleet_costs)
+        }
 
         self.output.blank()
         self.output.subsection(f"Populating routing costs using at least {min_trucks} trucks")
@@ -1677,35 +1713,17 @@ class Optimizer:
         self.output.blank()
         self.output.subsubsection(f"Number of Trucks = {min_trucks}")
         self.output.metric("Cost", min_cost_matching.cost, precision=0)
-        routing_cost_by_truck_count = {min_trucks: min_cost_matching.cost}
-        # the routes behind each exact routing cost (approximate costs have none)
-        self.routing_matching_by_truck_count = {min_trucks: min_cost_matching}
+        routing_cost_by_truck_count[min_trucks] = min_cost_matching.cost
 
         for n_trucks in range(
             min_trucks + 1, min(self.max_fleet_size + 1, min_trucks + Optimizer.N_MATCHINGS)
         ):
             self.output.blank()
             self.output.subsubsection(f"Number of Trucks = {n_trucks}")
-            if self.params.vrp_mode == "exact":
-                matching = self.vrp_solver.solve(
-                    n_vehicles_lower_bound=n_trucks, 
-                    n_vehicles_upper_bound=n_trucks, 
-                    threads=self.params.threads,
-                    time_limit_seconds=self.params.vrp_time_limit_seconds,
-                    mip_gap=self.params.vrp_mip_gap,
-                )
-                cost = matching.cost
-                self.routing_matching_by_truck_count[n_trucks] = matching
-
-            elif self.params.vrp_mode == "approximate":
-                cost = (
-                    min_cost_matching.cost
-                    + (n_trucks - min_trucks) * self.instance.truck_fixed_cost
-                )
-            else:
-                raise ValueError("VRP Mode Not Recognized")
-            self.output.metric("Cost", cost, precision=0)
-            routing_cost_by_truck_count[n_trucks] = cost
+            routing_cost_by_truck_count[n_trucks] = self._routing_cost_above_min(
+                n_trucks, min_trucks, min_cost_matching.cost
+            )
+            self.output.metric("Cost", routing_cost_by_truck_count[n_trucks], precision=0)
 
         self.output.section("Initial Routing Costs by Truck Count")
         self.output.metric("Number of Trucks", "Cost")
@@ -1713,6 +1731,25 @@ class Optimizer:
             self.output.metric(str(n_trucks), routing_cost_by_truck_count[n_trucks])
 
         return routing_cost_by_truck_count
+
+    def _routing_cost_above_min(
+        self, n_trucks: int, min_trucks: int, min_cost: float
+    ) -> float:
+        """C(n_trucks) for n_trucks > min_trucks: an exact VRP solve, or (approximate mode)
+        the cheapest fleet's cost plus one truck fixed cost per extra truck."""
+        if self.params.vrp_mode == "exact":
+            matching = self.vrp_solver.solve(
+                n_vehicles_lower_bound=n_trucks,
+                n_vehicles_upper_bound=n_trucks,
+                threads=self.params.threads,
+                time_limit_seconds=self.params.vrp_time_limit_seconds,
+                mip_gap=self.params.vrp_mip_gap,
+            )
+            self.routing_matching_by_truck_count[n_trucks] = matching
+            return matching.cost
+        if self.params.vrp_mode == "approximate":
+            return min_cost + (n_trucks - min_trucks) * self.instance.truck_fixed_cost
+        raise ValueError("VRP Mode Not Recognized")
 
     def _ensure_routing_costs_up_to(self, n_trucks: int) -> None:
         """Make sure routing_cost_by_truck_count has an entry for every
@@ -1726,32 +1763,17 @@ class Optimizer:
         if n_trucks <= current_max:
             return
 
+        base_cost = self.routing_cost_by_truck_count[self.min_cost_trucks]
         for k in range(current_max + 1, n_trucks + 1):
-            if self.params.vrp_mode == "exact":
-                matching = self.vrp_solver.solve(
-                    n_vehicles_lower_bound=k,
-                    n_vehicles_upper_bound=k,
-                    threads=self.params.threads,
-                    time_limit_seconds=self.params.vrp_time_limit_seconds,
-                    mip_gap=self.params.vrp_mip_gap,
-                )
-                cost = matching.cost
-                self.routing_matching_by_truck_count[k] = matching
-            elif self.params.vrp_mode == "approximate":
-                base_n, base_cost = next(iter(self.routing_cost_by_truck_count.items()))
-                cost = base_cost + (k - base_n) * self.instance.truck_fixed_cost
-            else:
-                raise ValueError("VRP Mode Not Recognized")
-
+            cost = self._routing_cost_above_min(k, self.min_cost_trucks, base_cost)
             self.routing_cost_by_truck_count[k] = cost
             self.output.metric(f"Lazily computed routing cost for {k} trucks", cost)
-
-        self.max_trucks = max(self.max_trucks, n_trucks)
 
     def _initialize_intermediary_set_to_cost(self) -> dict[frozenset[str], float]:
         """Initialize the catalogue of all explored intermediary selections.
 
-        Begins with the cheapest matching for the minimum truck count and
+        Begins with the cheapest-fixed-cost intermediaries for the cheapest fleet's truck
+        count (min_cost_trucks) and
         records its cost. Additional sets will be added during column
         generation.
 
@@ -1764,9 +1786,9 @@ class Optimizer:
             key=lambda x: self.het_costs[x.id], 
             reverse=False
         )
-        # include first min_trucks intermediaries in min_set.
+        # include the min_cost_trucks intermediaries with the lowest fixed costs
         min_set = set(
-            [intermediary.id for intermediary in ordered_intermediaries[: self.min_trucks]]
+            [intermediary.id for intermediary in ordered_intermediaries[: self.min_cost_trucks]]
         )
 
         return {frozenset(min_set): self._intermediary_set_cost(min_set)}

@@ -41,7 +41,8 @@ class GurobiVRPSolver:
         threads: int,
         time_limit_seconds: int | float = 4 * 60 * 60,
         mip_gap: float = 1e-4,
-    ) -> Matching:
+        allow_infeasible: bool = False,
+    ) -> Matching | None:
         """
         Solve the VRP with a bound on number of vehicles.
 
@@ -52,6 +53,8 @@ class GurobiVRPSolver:
                 defaults to 4 hours.
             mip_gap (float, optional): relative MIP optimality gap (Gurobi's MIPGap).
                 defaults to 1e-4, Gurobi's default.
+            allow_infeasible (bool, optional): return None instead of raising when the
+                model is proven infeasible (no fleet in the bounds can carry every farmer).
 
         Raises:
             RuntimeError: graph tree not initialized.
@@ -59,7 +62,8 @@ class GurobiVRPSolver:
             ValueError: objective mismatch.
 
         Returns:
-            Matching: a Matching object describing the chosen routes.
+            Matching | None: a Matching object describing the chosen routes; None if the
+                model is infeasible and `allow_infeasible`.
         """
         if self.instance.tree is None:
             raise RuntimeError("graph tree not initialized.")
@@ -182,6 +186,16 @@ class GurobiVRPSolver:
 
         model.optimize()
 
+        if allow_infeasible and model.Status == gp.GRB.INFEASIBLE:
+            self.solve_log.append({
+                "n_vehicles_lower_bound": n_vehicles_lower_bound,
+                "n_vehicles_upper_bound": n_vehicles_upper_bound,
+                "status": int(model.Status),
+                "proven_optimal": False,
+                "objective": None,
+                "runtime_seconds": model.Runtime,
+            })
+            return None
         self._require_solution(model, "VRP")
 
         total_cost = model.ObjVal

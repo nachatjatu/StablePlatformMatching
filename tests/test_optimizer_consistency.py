@@ -129,3 +129,33 @@ def test_strategies_agree(setup):
         assert profit[strategy] <= optimum + tol, strategy
     # the instance is meant to exercise branching: the optimum beats the min-cost matching
     assert optimum > profit["efficient"] + tol
+
+
+def test_fleets_smaller_than_the_cheapest_fleet():
+    """With no truck fixed cost the cheapest fleet has more trucks than capacity requires;
+    with fixed costs added, a smaller fleet is cheapest, and the min-cost oracle must find it."""
+    from stable_platform_matchings.domain.instance import Instance
+    from stable_platform_matchings.graphs.road_graphs import RoadGraph
+    from stable_platform_matchings.optimization.branch import Branch
+    from stable_platform_matchings.optimization.optimizer import Optimizer
+    from stable_platform_matchings.optimization.options import OptimizerParams
+
+    with GRAPH_PATH.open("rb") as file:
+        graph = RoadGraph(pickle.load(file))
+    instance = Instance.from_yaml(INSTANCE_PATH)
+    instance.truck_fixed_cost = 0.0
+    instance.set_graph(graph, tree_terminals="farmers")
+    het = {t.id: 300000.0 + 50000.0 * i for i, t in enumerate(instance.intermediaries)}
+    optimizer = Optimizer(instance=instance, params=OptimizerParams(
+        het_costs=het, backend="gurobi", vrp_mode="exact", threads=1, verbose=False))
+
+    costs = optimizer.routing_cost_by_truck_count
+    capacity_bound = -(-sum(f.quantity for f in instance.farmers) // instance.truck_capacity_tons)
+    assert min(costs) == capacity_bound < optimizer.min_cost_trucks  # 3 < 4 on this instance
+
+    branch = Branch(set(), set())
+    assert optimizer.initialize_branch(branch)
+    cheapest_het = sorted(het.values())
+    best_cost, best_k = min((costs[k] + sum(cheapest_het[:k]), k) for k in costs)
+    assert len(branch.min_cost_set) == best_k < optimizer.min_cost_trucks
+    assert branch.min_cost == pytest.approx(best_cost, rel=1e-12)
