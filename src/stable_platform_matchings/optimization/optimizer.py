@@ -21,6 +21,7 @@ from ..reporting.printer import Printer
 from .branch import Branch
 from .errors import SearchTimeLimit
 from .options import OptimizerParams, SolverOptions, validate_epsilons
+from .search_state import SearchState
 from .solvers.dynamic_solvers import DynamicTSPSolver
 from .solvers.lp_solvers import GurobiVRPSolver
 from .solvers.search_strategies import (
@@ -160,41 +161,19 @@ class Optimizer:
         self.min_trucks = min(self.routing_cost_by_truck_count)
         self.max_trucks = max(self.routing_cost_by_truck_count)
 
-        self.route_by_farmer_ids_set = {}
-        self.lp_fallbacks: list[dict[str, object]] = []  # reset by each solve()
-
-        self.time_usage = {
-            "tsp": 0.0,
-            "adding_constraints_start": 0.0,
-            "adding_constraints_found": 0.0,
-            "solving": 0.0,
-            "callback": 0.0,
-            "total": 0.0,
-        }
-
-        self.best_lb_result: BranchPrimalResult | None = None
-        self.best_lb_set: frozenset[str] | None = None
-
         self.het_costs: Mapping[str, float] = params.het_costs
 
-        initial_set_to_cost = self._initialize_intermediary_set_to_cost()
-
-        self._initial_intermediary_set_to_cost = initial_set_to_cost.copy()
-        self.intermediary_set_to_cost = initial_set_to_cost.copy()
+        # the catalogue of intermediary sets every solve starts from (depends on the het
+        # costs: rebuilt by set_het_costs)
+        self._initial_intermediary_set_to_cost = self._initialize_intermediary_set_to_cost()
 
         # Ambiguity levels are set per solve. Nothing cached above depends on them, so
         # one Optimizer can be reused across an ambiguity sweep.
         self.epsilons: Mapping[str, float] = {}
-
         self.dominance_relations: list[tuple[str, str]] = []
-        self.best_lb, self.best_ub = -float("inf"), float("inf")
-        self.rng = None
 
-        self.total_oracle_calls = 0
-        self.oracle_calls = []
-
-        # set by search strategies around node solves that may be abandoned on timeout
-        self.interruptible = False
+        # everything a solve changes; replaced by a fresh SearchState at every solve
+        self.state = SearchState(self._initial_intermediary_set_to_cost.copy())
 
     def solve(
         self,
@@ -248,8 +227,6 @@ class Optimizer:
             raise ValueError(
                 f"Forced restrictions are not supported by strategy {options.strategy!r}"
             )
-        self.root_forced_match = forced_match
-        self.root_forced_unmatch = forced_unmatch
 
         unknown_recorded = set(options.record_deviation_routes) - set(self.intermediary_ids)
         if unknown_recorded:
@@ -270,46 +247,32 @@ class Optimizer:
             self._calc_dominance() if self.options.dominance_constraints else []
         )
 
-        self.rng = np.random.default_rng(options.seed)
-
-        self.intermediary_set_to_cost = self._initial_intermediary_set_to_cost.copy()
-        self.route_by_farmer_ids_set = {}
-
-        # reset solver state 
-        self.best_lb, self.best_ub = -float("inf"), float("inf")
-        self.best_lb_result = None
-        self.best_lb_set = None
-        self.total_oracle_calls = 0
-        self.oracle_calls = []
-
-        self.time_usage = {
-            "tsp": 0.0,
-            "adding_constraints_start": 0.0,
-            "adding_constraints_found": 0.0,
-            "solving": 0.0,
-            "callback": 0.0,
-            "total": 0.0,
-        }
-
-        # construct instance summary
-        self.instance_summary = InstanceSummary(
-            instance_snapshot=self.instance.to_snapshot(),
-            params=self.params,
-            strategy=self.options.strategy,
-            epsilons=dict(self.epsilons)
+        # fresh search state: the catalogue restarts from the initial sets, no routes,
+        # no bounds, zero counters
+        self.state = SearchState(
+            intermediary_set_to_cost=self._initial_intermediary_set_to_cost.copy(),
+            instance_summary=InstanceSummary(
+                instance_snapshot=self.instance.to_snapshot(),
+                params=self.params,
+                strategy=self.options.strategy,
+                epsilons=dict(self.epsilons)
+            ),
+            root_forced_match=forced_match,
+            root_forced_unmatch=forced_unmatch,
+            rng=np.random.default_rng(options.seed),
         )
+        state = self.state
+        summary = state.instance_summary
         # shared with the solver, so VRPs solved lazily during this solve are included
-        self.instance_summary.vrp_solves = self.vrp_solver.solve_log
-        self.lp_fallbacks: list[dict[str, object]] = []
-        self.instance_summary.lp_fallbacks = self.lp_fallbacks
+        summary.vrp_solves = self.vrp_solver.solve_log
+        summary.lp_fallbacks = state.lp_fallbacks
 
         self.output.section(f"Strategy: {self.options.strategy}")
         self.output.metric("Farmers", self.n_farmers, precision=0)
         self.output.metric("Intermediaries", self.n_intermediaries, precision=0)
 
         # search clock: time_limit_reached() and the search_* times measure from here
-        self.interruptible = False
-        self._search_start_wall = time.perf_counter()
+        state.search_start = time.perf_counter()
         search_start_cpu = time.process_time()
 
         # solve using specified search strategy
@@ -330,21 +293,21 @@ class Optimizer:
         else:
             raise ValueError("Unknown search strategy - check if supported!")
 
-        self.instance_summary.search_wall_time = time.perf_counter() - self._search_start_wall
-        self.instance_summary.search_cpu_time = time.process_time() - search_start_cpu
+        summary.search_wall_time = time.perf_counter() - state.search_start
+        summary.search_cpu_time = time.process_time() - search_start_cpu
 
-        self.instance_summary.time_usage = dict(self.time_usage)
+        summary.time_usage = dict(state.time_usage)
 
         # raise error if optimization fails to find a solution, unless the time limit cut the
         # search off before any incumbent was found (then the method has no solution)
-        no_incumbent = self.best_lb_result is None or self.best_lb_set is None
-        if no_incumbent and self.instance_summary.termination != "time_limit":
+        no_incumbent = state.best_lb_result is None or state.best_lb_set is None
+        if no_incumbent and summary.termination != "time_limit":
             raise RuntimeError(
                 "Optimization finished without finding a feasible incumbent."
             )
 
         if self.options.stabilize_final_solution and not no_incumbent:
-            final_set = frozenset(self.best_lb_set)
+            final_set = frozenset(state.best_lb_set)
             final_branch = Branch(
                 forced_match=set(final_set),
                 forced_unmatch=set(self.intermediary_ids) - set(final_set),
@@ -360,44 +323,41 @@ class Optimizer:
                 compute_farmer_welfare=True,
                 compute_intermediary_welfare=True
             )
-            # record solution and print details
-            self.best_lb_result = final_result
-            self.best_lb = final_result.platform_profit
+            state.set_incumbent(final_result, final_set)
 
             self.record_summary()
 
         abs_gap = (
-            self.best_ub - self.best_lb 
-            if np.isfinite(self.best_lb) and np.isfinite(self.best_ub) 
+            state.best_ub - state.best_lb 
+            if np.isfinite(state.best_lb) and np.isfinite(state.best_ub) 
             else float("inf")
         )
     
-        if not np.isfinite(self.best_lb) or not np.isfinite(self.best_ub):
+        if not np.isfinite(state.best_lb) or not np.isfinite(state.best_ub):
             rel_gap = float("inf")
         else:
-            denominator = max(abs(self.best_lb), 1.0)
+            denominator = max(abs(state.best_lb), 1.0)
             rel_gap = max(0.0, abs_gap) / denominator
 
-        # self.instance_summary.platform_solve_result = final_result
-        self.instance_summary.platform_solve_result = self.best_lb_result
-        self.instance_summary.total_time = time.time() - self.instance_summary.start_time
-        self.instance_summary.total_oracle_calls = self.total_oracle_calls
+        summary.platform_solve_result = state.best_lb_result
+        summary.total_time = time.time() - summary.start_time
+        summary.total_oracle_calls = state.total_oracle_calls
 
-        self.instance_summary.abs_gap = abs_gap
-        self.instance_summary.rel_gap = rel_gap
+        summary.abs_gap = abs_gap
+        summary.rel_gap = rel_gap
 
         self.output.section("Solver Complete", fill="=")
-        self.output.metric("Total time (seconds)", self.instance_summary.total_time)
-        self.output.metric("Oracle calls", self.total_oracle_calls, precision=0)
-        self.output.metric("Best lower bound", self.best_lb)
-        self.output.metric("Best upper bound", self.best_ub)
+        self.output.metric("Total time (seconds)", summary.total_time)
+        self.output.metric("Oracle calls", state.total_oracle_calls, precision=0)
+        self.output.metric("Best lower bound", state.best_lb)
+        self.output.metric("Best upper bound", state.best_ub)
         self.output.metric("Absolute gap", abs_gap)
         self.output.metric(
             "Relative gap (%)", 
             f"{100 * rel_gap:.3f}%" if np.isfinite(rel_gap) else "undefined"
         )
 
-        return self.instance_summary
+        return state.instance_summary
 
     def set_het_costs(self, het_costs: Mapping[str, float]) -> None:
         """
@@ -418,9 +378,8 @@ class Optimizer:
         self.params = params
         self.het_costs = params.het_costs
 
-        initial_set_to_cost = self._initialize_intermediary_set_to_cost()
-        self._initial_intermediary_set_to_cost = initial_set_to_cost.copy()
-        self.intermediary_set_to_cost = initial_set_to_cost.copy()
+        self._initial_intermediary_set_to_cost = self._initialize_intermediary_set_to_cost()
+        self.state.intermediary_set_to_cost = self._initial_intermediary_set_to_cost.copy()
 
     def initialize_branch(self, branch: Branch) -> bool:
         """
@@ -452,8 +411,8 @@ class Optimizer:
         branch.min_cost_set = min_cost_set
         branch.min_cost = min_cost
 
-        if min_cost_set not in self.intermediary_set_to_cost:
-            self.intermediary_set_to_cost[min_cost_set] = min_cost
+        if min_cost_set not in self.state.intermediary_set_to_cost:
+            self.state.intermediary_set_to_cost[min_cost_set] = min_cost
 
         return True
 
@@ -594,7 +553,7 @@ class Optimizer:
         # all catalogued intermediary sets consistent with the branch's restrictions
         valid_sets = [
             intermediary_set
-            for intermediary_set in self.intermediary_set_to_cost
+            for intermediary_set in self.state.intermediary_set_to_cost
             if self._is_valid_intermediary_set(branch, intermediary_set)
         ]
         n_sets = len(valid_sets)
@@ -683,7 +642,7 @@ class Optimizer:
         )
 
         # constraint 7: stability cuts for the routes generated so far
-        for route_key, route in self.route_by_farmer_ids_set.items():
+        for route_key, route in self.state.route_by_farmer_ids_set.items():
             pm.route_cuts[route_key] = (
                 route, self._add_stability_cuts_for_route(model, eta, kappa, farmer_payment, route)
             )
@@ -781,7 +740,7 @@ class Optimizer:
     def _expected_set_cost(self, pm: "_PrimalModel") -> gp.LinExpr:
         """Expected transportation cost: sum over valid sets of probability x set cost."""
         return gp.quicksum(
-            pm.set_prob[k] * self.intermediary_set_to_cost[pm.valid_sets[k]]
+            pm.set_prob[k] * self.state.intermediary_set_to_cost[pm.valid_sets[k]]
             for k in range(len(pm.valid_sets))
         )
 
@@ -838,7 +797,7 @@ class Optimizer:
                         f"TSP returned no feasible routes for {intermediary.id}; "
                         f"hist_set_index={hist_set_index}"
                     )
-                self.time_usage["tsp"] += time.perf_counter() - start_tsp_time
+                self.state.time_usage["tsp"] += time.perf_counter() - start_tsp_time
 
                 for route, obj in zip(candidate_routes, candidate_objs, strict=True):
                     if not route.farmers:
@@ -853,7 +812,7 @@ class Optimizer:
                     if (
                         violation > Optimizer.CUT_TOL
                         and farmer_ids_set not in new_route_by_farmer_ids_set
-                        and farmer_ids_set not in self.route_by_farmer_ids_set
+                        and farmer_ids_set not in self.state.route_by_farmer_ids_set
                     ):
                         start_time = time.perf_counter()
                         pm.route_cuts[farmer_ids_set] = (
@@ -863,13 +822,13 @@ class Optimizer:
                             ),
                         )
                         new_rows += 1
-                        self.time_usage["adding_constraints_found"] += (
+                        self.state.time_usage["adding_constraints_found"] += (
                             time.perf_counter() - start_time
                         )
                         new_route_by_farmer_ids_set[farmer_ids_set] = route
 
-        self.route_by_farmer_ids_set.update(new_route_by_farmer_ids_set)
-        self.time_usage["callback"] += time.perf_counter() - start_callback_time
+        self.state.route_by_farmer_ids_set.update(new_route_by_farmer_ids_set)
+        self.state.time_usage["callback"] += time.perf_counter() - start_callback_time
         return new_rows
 
     def _optimize_with_stabilization(
@@ -889,11 +848,11 @@ class Optimizer:
         pm.model.setObjective(objective, gp.GRB.MAXIMIZE)
         rows_added = 0
         while True:
-            if self.interruptible and self.time_limit_reached():
+            if self.state.interruptible and self.time_limit_reached():
                 raise SearchTimeLimit(context)
             start = time.perf_counter()
             self._optimize_lp(pm.model, context)
-            self.time_usage["solving"] += time.perf_counter() - start
+            self.state.time_usage["solving"] += time.perf_counter() - start
 
             new_rows = self._separate_stability_cuts(pm)
             rows_added += new_rows
@@ -973,7 +932,7 @@ class Optimizer:
         """
         model = self._new_lp("Dual")
         hist_sets = self.active_hist_sets
-        routes = self.route_by_farmer_ids_set
+        routes = self.state.route_by_farmer_ids_set
         price = self.instance.fruit_price_per_ton
 
         alpha = model.addVars(
@@ -1042,17 +1001,17 @@ class Optimizer:
         # dual constraint 3 (set probabilities), one per catalogued set valid for the branch
         if lamb is not None:
             model.addConstrs(
-                -self.intermediary_set_to_cost[intermediary_set]
+                -self.state.intermediary_set_to_cost[intermediary_set]
                 + self._unmatched_pay_prize(lamb, intermediary_set)
                 - beta
                 <= 0
-                for intermediary_set in self.intermediary_set_to_cost
+                for intermediary_set in self.state.intermediary_set_to_cost
                 if self._is_valid_intermediary_set(branch, intermediary_set)
             )
         else:
             model.addConstrs(
-                -self.intermediary_set_to_cost[intermediary_set] - beta <= 0
-                for intermediary_set in self.intermediary_set_to_cost
+                -self.state.intermediary_set_to_cost[intermediary_set] - beta <= 0
+                for intermediary_set in self.state.intermediary_set_to_cost
                 if self._is_valid_intermediary_set(branch, intermediary_set)
             )
 
@@ -1159,7 +1118,7 @@ class Optimizer:
         """
         n_added_cols = 0
         while True:
-            if self.interruptible and self.time_limit_reached():
+            if self.state.interruptible and self.time_limit_reached():
                 raise SearchTimeLimit("Dual column-generation solve")
             intermediary_id_to_prize = {
                 self.intermediary_ids[i]: (
@@ -1181,14 +1140,14 @@ class Optimizer:
             if best_obj <= dm.beta.X + Optimizer.COLUMN_TOL:
                 return n_added_cols
 
-            if best_intermediary_set in self.intermediary_set_to_cost:
+            if best_intermediary_set in self.state.intermediary_set_to_cost:
                 raise RuntimeError(f"Intermediary set {best_intermediary_set} already exists")
             if not self._is_valid_intermediary_set(branch, best_intermediary_set):
                 raise RuntimeError(
                     f"Intermediary set {best_intermediary_set}"
                     f"is not valid for branch {branch}"
                 )
-            self.intermediary_set_to_cost[best_intermediary_set] = best_cost
+            self.state.intermediary_set_to_cost[best_intermediary_set] = best_cost
             dm.model.addConstr(
                 self._unmatched_pay_prize(dm.lamb, best_intermediary_set)
                 - dm.beta
@@ -1200,7 +1159,7 @@ class Optimizer:
             self._optimize_lp(dm.model, "Dual column-generation solve")
 
     def exceeds_global_lb(self, value: float, tolerance: float) -> bool:
-        return value > self.best_lb + tolerance
+        return value > self.state.best_lb + tolerance
 
     def worst_case_deviation(
         self,
@@ -1358,27 +1317,30 @@ class Optimizer:
 
     def time_limit_reached(self) -> bool:
         """True once the current search has run for SolverOptions.time_limit_seconds."""
-        return time.perf_counter() - self._search_start_wall >= self.options.time_limit_seconds
+        return time.perf_counter() - self.state.search_start >= self.options.time_limit_seconds
 
     def record_summary(self) -> None:
-        elapsed = time.time() - self.instance_summary.start_time
+        """Append the current bounds, gaps, time and oracle calls to the summary's histories."""
+        state = self.state
+        summary = state.instance_summary
+        elapsed = time.time() - summary.start_time
 
-        if np.isfinite(self.best_lb) and np.isfinite(self.best_ub):
-            absolute_gap = max(0.0, self.best_ub - self.best_lb)
-            relative_gap_value = absolute_gap / max(abs(self.best_lb), 1.0)
+        if np.isfinite(state.best_lb) and np.isfinite(state.best_ub):
+            absolute_gap = max(0.0, state.best_ub - state.best_lb)
+            relative_gap_value = absolute_gap / max(abs(state.best_lb), 1.0)
         else:
             absolute_gap = float("inf")
             relative_gap_value = float("inf")
 
-        self.instance_summary.timestamps.append(elapsed)
-        self.instance_summary.lower_bounds.append(self.best_lb)
-        self.instance_summary.upper_bounds.append(self.best_ub)
-        self.instance_summary.optimality_gaps.append(absolute_gap)
-        self.instance_summary.relative_optimality_gaps.append(
+        summary.timestamps.append(elapsed)
+        summary.lower_bounds.append(state.best_lb)
+        summary.upper_bounds.append(state.best_ub)
+        summary.optimality_gaps.append(absolute_gap)
+        summary.relative_optimality_gaps.append(
             relative_gap_value
         )
-        self.instance_summary.oracle_calls.append(
-            self.total_oracle_calls
+        summary.oracle_calls.append(
+            state.total_oracle_calls
         )
 
     def _deviation_routes_from_duals(
@@ -1536,7 +1498,7 @@ class Optimizer:
             raise ValueError("Branch contains unknown forced-unmatch IDs.")
 
         if branch.count_flag:
-            self.total_oracle_calls += 1
+            self.state.total_oracle_calls += 1
 
         net_prizes = {
             intermediary_id: intermediary_id_to_prize[intermediary_id]
@@ -1849,7 +1811,7 @@ class Optimizer:
 
         Successful default solves are untouched, so results are identical to a plain
         `model.optimize()` whenever that succeeds. Retries are logged and counted in
-        `self.lp_fallbacks`; if every fallback also fails, raises via `_require_solution`.
+        `self.state.lp_fallbacks`; if every fallback also fails, raises via `_require_solution`.
         """
         model.optimize()
         if model.SolCount > 0:
@@ -1864,7 +1826,7 @@ class Optimizer:
             for name, value in defaults.items():
                 model.setParam(name, value)
             if model.SolCount > 0:
-                self.lp_fallbacks.append(
+                self.state.lp_fallbacks.append(
                     {"context": context, "first_status": first_status, "params": params}
                 )
                 self.output.warning(
