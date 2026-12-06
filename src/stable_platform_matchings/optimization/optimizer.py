@@ -468,7 +468,7 @@ class Optimizer:
         }
         if self.options.record_deviation_routes:
             primary_result.deviation_routes = self._deviation_routes_from_duals(
-                pm.route_cuts, pm.farmer_payment
+                pm.route_cuts, pm.farmer_payment, pm.kappa
             )
 
         if not compute_intermediary_welfare and not compute_farmer_welfare:
@@ -543,7 +543,8 @@ class Optimizer:
             5. (unless pay_unmatched) forced-unmatched intermediaries are not paid;
             6. (`forced_*`) the branch's min-cost set is used with probability 1;
             7. stability cuts for every route generated so far: kappa_{t,k} is at least the
-               deviation profit of the route against historical set k;
+               deviation profit of the route against historical set k; the empty schedule's
+               cut is kappa's lower bound -sigma_t;
             8. stability: pi_t >= mean_k kappa_{t,k} + eta_t eps_t.
         Optional: structured farmer payments, dominance between intermediaries.
         """
@@ -571,17 +572,11 @@ class Optimizer:
             name="intermediary_set_probs",
         )
         # eta_t: price of t's ambiguity budget; kappa_{t,k}: t's best deviation profit
-        # against historical set k
+        # against historical set k, at least that of the empty schedule (-sigma_t)
         eta = model.addVars(self.intermediary_ids, vtype=gp.GRB.CONTINUOUS, lb=0.0, name="eta")
+        kappa_lb = self._kappa_lower_bounds()
         kappa = model.addVars(
-            [
-                (intermediary.id, hist_set_index)
-                for intermediary in self.instance.intermediaries
-                for hist_set_index in range(len(self.active_hist_sets[intermediary.id]))
-            ],
-            vtype=gp.GRB.CONTINUOUS,
-            lb=-float("inf"),
-            name="kappa",
+            list(kappa_lb), vtype=gp.GRB.CONTINUOUS, lb=kappa_lb, name="kappa"
         )
 
         # constraint 1: set probabilities sum to one
@@ -920,6 +915,7 @@ class Optimizer:
             mu_t >= 0           stability of t                               [8]
             gamma_f (free)      structured payment of f (optional)
             D_{t,u} >= 0        dominance t over u (optional)
+            omega_{t,k} >= 0    empty-schedule cut of (t, k): kappa's lower bound [7]
         Dual constraints follow the primal variables: farmer payments (1), intermediary
         payments (2), set probabilities (3), eta (4), kappa (5), structured-payment
         variables (optional).
@@ -960,6 +956,8 @@ class Optimizer:
             D = model.addVars(
                 self.dominance_relations, vtype=gp.GRB.CONTINUOUS, lb=0.0, name="D"
             )
+        kappa_lb = self._kappa_lower_bounds()
+        omega = model.addVars(list(kappa_lb), vtype=gp.GRB.CONTINUOUS, lb=0.0, name="omega")
 
         # dual constraint 1 (farmer payments): the cuts' weight on each farmer is at most 1.
         # The sum runs over every route, with coefficient 0 where the farmer is not on it.
@@ -1029,7 +1027,8 @@ class Optimizer:
                 <= 0
             )
 
-        # dual constraint 5 (kappa): each historical set's cuts carry weight mu_t / n_sets
+        # dual constraint 5 (kappa): each historical set's cuts, the empty schedule's
+        # included, carry weight mu_t / n_sets
         for intermediary in self.instance.intermediaries:
             for hist_set_index in range(len(hist_sets[intermediary.id])):
                 model.addConstr(
@@ -1037,6 +1036,7 @@ class Optimizer:
                     + gp.quicksum(
                         alpha[intermediary.id, hist_set_index, route_key] for route_key in routes
                     )
+                    + omega[intermediary.id, hist_set_index]
                     == 0
                 )
 
@@ -1072,7 +1072,7 @@ class Optimizer:
                 "gamma_dist_zero_2",
             )
 
-        # objective: fruit value + beta + the cuts' constant terms
+        # objective: fruit value + beta + the cuts' constant terms (routes, empty schedule)
         total_fruit_revenue = sum(price * farmer.quantity for farmer in self.instance.farmers)
         fruit_revenue_by_route = {
             route_key: sum(price * farmer.quantity for farmer in route.farmers)
@@ -1089,8 +1089,13 @@ class Optimizer:
             for hist_set_index in range(len(hist_sets[intermediary.id]))
             for route_key, route in routes.items()
         )
+        # the empty-schedule cut -kappa <= sigma_t
+        empty_schedule_terms = gp.quicksum(
+            -kappa_lb[key] * omega[key] for key in kappa_lb
+        )
         model.setObjective(
-            total_fruit_revenue + beta + stability_cut_constant_terms, gp.GRB.MINIMIZE
+            total_fruit_revenue + beta + stability_cut_constant_terms + empty_schedule_terms,
+            gp.GRB.MINIMIZE,
         )
         model.update()
         return _DualModel(model=model, beta=beta, lamb=lamb)
@@ -1219,14 +1224,9 @@ class Optimizer:
                 # fix farmer payments
                 farmer_payment_vars = model.addVars(self.farmer_ids, lb=fixed, ub=fixed)
                 eta = model.addVars(self.intermediary_ids, lb=0.0)
-                kappa = model.addVars(
-                    [
-                        (intermediary.id, k)
-                        for intermediary in self.instance.intermediaries
-                        for k in range(len(self.active_hist_sets[intermediary.id]))
-                    ],
-                    lb=-float("inf"),
-                )
+                # lower bound: the empty schedule's cut (see _no_deviation_profit)
+                kappa_lb = self._kappa_lower_bounds()
+                kappa = model.addVars(list(kappa_lb), lb=kappa_lb)
                 model.setObjective(
                     gp.quicksum(kappa[intermediary_id, k] for k in range(n_sets)) / n_sets
                     + eta[intermediary_id] * epsilon,
@@ -1289,13 +1289,19 @@ class Optimizer:
                     )
 
                 # duals of the cuts give the worst-case distribution, which carries
-                # weight 1/n_sets per historical set in the objective
+                # weight 1/n_sets per historical set in the objective; kappa's reduced cost
+                # (the dual of its lower bound) is the empty schedule's probability
                 routes = []
                 for route, cuts in own_cuts.values():
                     for k, cut in enumerate(cuts):
                         probability = -cut.Pi * n_sets
                         if probability > 1e-9:
                             routes.append((k, route, probability))
+                empty_route = Route([], self.instance)
+                for k in range(n_sets):
+                    probability = kappa[intermediary_id, k].RC * n_sets
+                    if probability > 1e-9:
+                        routes.append((k, empty_route, probability))
 
                 return DeviationResult(
                     intermediary_id=intermediary_id,
@@ -1344,6 +1350,7 @@ class Optimizer:
         self,
         route_cuts: dict[frozenset[str], tuple[Route, dict[tuple[str, int], gp.Constr]]],
         farmer_payment_vars: gp.tupledict,
+        kappa: gp.tupledict,
     ) -> dict[str, list[dict[str, object]]]:
         """
         Worst-case deviation distribution of each `record_deviation_routes` intermediary.
@@ -1351,8 +1358,10 @@ class Optimizer:
         At the optimum of the primal, the duals of an intermediary's stability cuts are
         proportional to its worst-case distribution over deviation routes (the same
         distribution `worst_case_deviation` returns at the solution's payments). They are
-        normalized to sum to one within each historical set; an intermediary whose cuts all
-        have zero dual (its stability constraint does not bind) gets an empty list.
+        normalized to sum to one within each historical set; the empty schedule (no
+        deviation) appears with farmers [] and weight from kappa's reduced cost (the dual of
+        its lower bound). An intermediary whose cuts all have zero dual (its stability
+        constraint does not bind) gets an empty list.
         """
         payments = {farmer_id: farmer_payment_vars[farmer_id].X for farmer_id in self.farmer_ids}
         records: dict[str, list[dict[str, object]]] = {}
@@ -1363,6 +1372,9 @@ class Optimizer:
                     (route, abs(cuts[intermediary_id, hist_set_idx].Pi))
                     for route, cuts in route_cuts.values()
                 ]
+                duals.append(
+                    (Route([], self.instance), abs(kappa[intermediary_id, hist_set_idx].RC))
+                )
                 total = sum(dual for _, dual in duals)
                 if total <= 1e-12:
                     continue
@@ -1377,12 +1389,33 @@ class Optimizer:
                         "outside_quantity": sum(
                             farmer.quantity for farmer in route.farmers if farmer.id not in hist_set
                         ),
-                        "route_cost": route.cost - self.instance.truck_fixed_cost,
-                        "value": route.value - self.het_costs[intermediary_id]
-                        - sum(payments[farmer.id] for farmer in route.farmers),
+                        "route_cost": (
+                            route.cost - self.instance.truck_fixed_cost if route.farmers else 0.0
+                        ),
+                        "value": (
+                            route.value - self.het_costs[intermediary_id]
+                            - sum(payments[farmer.id] for farmer in route.farmers)
+                            if route.farmers
+                            else self._no_deviation_profit(intermediary_id)
+                        ),
                     })
             records[intermediary_id] = sorted(entries, key=lambda e: (e["hist_set"], -e["weight"]))
         return records
+
+    def _no_deviation_profit(self, intermediary_id: str) -> float:
+        """-c_t(0) = -sigma_t: the profit of the empty schedule, t's deviation of not
+        collecting at all. The independence system I_t contains it (Assumption 1), so
+        constraint (8b) gives kappa_{t,k} >= -sigma_t (sigma_t = het_t + F)."""
+        return -(self.het_costs[intermediary_id] + self.instance.truck_fixed_cost)
+
+    def _kappa_lower_bounds(self) -> dict[tuple[str, int], float]:
+        """The empty-schedule cut of every (intermediary, historical set), as kappa's
+        lower bounds (see `_no_deviation_profit`)."""
+        return {
+            (intermediary.id, hist_set_index): self._no_deviation_profit(intermediary.id)
+            for intermediary in self.instance.intermediaries
+            for hist_set_index in range(len(self.active_hist_sets[intermediary.id]))
+        }
 
     def _add_stability_cuts_for_route(
         self,
