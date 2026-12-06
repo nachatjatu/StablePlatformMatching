@@ -1,11 +1,12 @@
 from typing import Mapping, Protocol
+
 import numpy as np
 
-from ...reporting.containers import InstanceSummary, BranchPrimalResult, BranchDualResult
+from ...domain.instance import Instance
+from ...reporting.containers import BranchDualResult, BranchPrimalResult, InstanceSummary
 from ...reporting.printer import Printer
 from ..branch import Branch
-from ..options import SolverOptions, OptimizerParams
-from ...domain.instance import Instance
+from ..options import OptimizerParams, SolverOptions
 
 
 class OptimizerProtocol(Protocol):

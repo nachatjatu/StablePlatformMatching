@@ -4,12 +4,8 @@ import numpy as np
 
 from ...reporting.containers import BranchSolution
 from ..branch import Branch
+from ..errors import SearchTimeLimit
 from .optimizer_protocol import OptimizerProtocol
-
-
-def _is_time_limit(error: BaseException) -> bool:
-    """SearchTimeLimit is matched by name to avoid a circular import with optimizer.py."""
-    return type(error).__name__ == "SearchTimeLimit"
 
 
 def solve_npm(
@@ -36,7 +32,11 @@ def solve_npm(
         )
         for intermediary in optimizer.instance.intermediaries
     ]
-    sort_key = lambda x: (x[1], -x[2])
+
+    def sort_key(item):
+        """Increasing priority, ties broken by decreasing epsilon."""
+        return item[1], -item[2]
+
     optimizer.output.section("Network Priority Order")
     optimizer.output.collection(
         label="Network Priorities (sorted)",
@@ -117,11 +117,12 @@ def solve_npm(
             if k == 0:
                 optimizer.instance_summary.forced_lower_bound = branch_profit
 
-            optimizer.output.subsection(f"Lower Bound Candidate")
+            optimizer.output.subsection("Lower Bound Candidate")
             optimizer.output.metric("Objective", forced_lb_result.platform_profit)
             optimizer.output.collection("Minimum-cost set", sorted(branch.min_cost_set))
 
-            # update global lower bound if forced lower bound is tighter (found a better feasible sol'n)
+            # update the global lower bound if the forced lower bound is tighter
+            # (a better feasible solution was found)
             if optimizer.exceeds_global_lb(
                 forced_lb_result.platform_profit, optimizer.GLOBAL_LB_UPDATE_TOL
             ):
@@ -144,11 +145,11 @@ def solve_npm(
                     fill=".",
                 )
 
-        except Exception as error:
-            if not _is_time_limit(error):
-                raise
+        except SearchTimeLimit:
             optimizer.instance_summary.termination = "time_limit"
-            optimizer.output.status("Time limit reached mid-step; stopping network-prioritized search.")
+            optimizer.output.status(
+                "Time limit reached mid-step; stopping network-prioritized search."
+            )
             break
         finally:
             optimizer.interruptible = False
@@ -186,9 +187,7 @@ def solve_efficient(optimizer: OptimizerProtocol) -> None:
             compute_farmer_welfare=False,
             compute_intermediary_welfare=False,
         )
-    except Exception as error:
-        if not _is_time_limit(error):
-            raise
+    except SearchTimeLimit:
         # a heuristic that cannot finish its single solve has no solution (censored)
         optimizer.instance_summary.termination = "time_limit"
         optimizer.output.status("Time limit reached before the efficient matching was priced.")
@@ -399,9 +398,7 @@ def solve_paper_bnb(
                     branch=branch,
                     max_violation_branching=max_violation_branching,
                 )
-            except Exception as error:
-                if not _is_time_limit(error):
-                    raise
+            except SearchTimeLimit:
                 timed_out = True
                 break
             finally:
@@ -738,7 +735,9 @@ def solve_branch_paper_bnb(
                     branch_on = intermediary_id
 
         if branch_on is None:
-            optimizer.output.status("No eligible intermediary remains for branching; closing branch")
+            optimizer.output.status(
+                "No eligible intermediary remains for branching; closing branch"
+            )
             return BranchSolution(status="stop", branch=branch)
 
         return BranchSolution(
@@ -786,9 +785,7 @@ def solve_lagrangian_bnp(
                     optimizer=optimizer,
                     branch=branch
                 )
-            except Exception as error:
-                if not _is_time_limit(error):
-                    raise
+            except SearchTimeLimit:
                 timed_out = True
                 break
             finally:
