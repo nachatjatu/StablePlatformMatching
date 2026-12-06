@@ -1,6 +1,6 @@
 import time
 from collections.abc import Mapping
-from dataclasses import fields, replace
+from dataclasses import dataclass, field, fields, replace
 from itertools import combinations
 from pprint import pformat
 
@@ -35,6 +35,40 @@ IntermediaryId = str
 FarmerId = str
 IntermediarySelection = frozenset[IntermediaryId]
 RouteKey = frozenset[FarmerId]
+
+
+@dataclass
+class _PrimalModel:
+    """A branch's primal LP and handles to its variables and constraints."""
+
+    model: gp.Model
+    sol_type: str
+    valid_sets: list[IntermediarySelection]  # set_prob[k] is the probability of valid_sets[k]
+    farmer_payment: gp.tupledict
+    intermediary_profit: gp.tupledict
+    set_prob: gp.tupledict
+    eta: gp.tupledict
+    kappa: gp.tupledict
+    # constraint 8 per intermediary; constraint 7 per route (for record_deviation_routes)
+    stability_constrs: dict[IntermediaryId, gp.Constr] = field(default_factory=dict)
+    route_cuts: dict[RouteKey, tuple[Route, dict[tuple[str, int], gp.Constr]]] = field(
+        default_factory=dict
+    )
+    platform_profit: gp.LinExpr | None = None
+    # structured farmer payments (None unless SolverOptions.structured_farmer_payments)
+    fixed_payment: gp.Var | None = None
+    payment_per_quantity: gp.Var | None = None
+    paved_distance_penalty: gp.Var | None = None
+    dirt_distance_penalty: gp.Var | None = None
+
+
+@dataclass
+class _DualModel:
+    """A branch's dual LP and the variables its column generation reads."""
+
+    model: gp.Model
+    beta: gp.Var
+    lamb: gp.tupledict | None  # None when unmatched intermediaries may be paid
 
 
 class Optimizer:
@@ -423,418 +457,62 @@ class Optimizer:
 
         return True
 
+    # ------------------------------------------------------------------ primal LP of a branch
+
     def solve_primal_for_branch(
-        self, 
-        branch: Branch, 
+        self,
+        branch: Branch,
         sol_type: str,
         compute_intermediary_welfare: bool,
         compute_farmer_welfare: bool
     ) -> BranchPrimalResult:
         """
-        Solve the primal LP under given branch and solution type in-place.
+        Solve the primal LP of a branch, with stability cuts generated on the fly.
 
-        `sol_type` may be `exact`, `forced_lower_bound` or
-        `forced_upper_bound' and controls additional constraints.
-        The LP is re-optimized to find optimal solutions that maximize either
-        farmer or intermediary welfare.
+        The LP chooses a distribution over the catalogued intermediary sets valid for the
+        branch, farmer payments and intermediary payments, maximizing platform profit
+        subject to stability: each intermediary's payment covers its worst-case expected
+        deviation profit. Deviation routes enter as cuts, separated with the route oracle
+        until none is violated (`_optimize_with_stabilization`).
+
+        `sol_type` selects the variant:
+            - `exact`: the branch's LP;
+            - `forced_lower_bound`: the min-cost set of the branch is used with probability 1
+              (a feasible matching, so a lower bound);
+            - `forced_upper_bound`: as `forced_lower_bound` but unmatched intermediaries may
+              be paid (no constraint 4).
+
+        Optimal solutions are generally not unique. With `compute_intermediary_welfare` /
+        `compute_farmer_welfare`, the LP is re-optimized at (within PRIMARY_OBJECTIVE_TOL
+        of) the optimal profit to maximize intermediary / farmer welfare.
 
         Args:
-            branch (Branch): branch whose primal LP is to be solved.
-            sol_type (str): controls which constraints are imposed.
+            branch (Branch): branch whose primal LP is solved (initialized).
+            sol_type (str): `exact`, `forced_lower_bound` or `forced_upper_bound`.
+            compute_intermediary_welfare (bool): also return the max-intermediary-welfare
+                optimal solution.
+            compute_farmer_welfare (bool): also return the max-farmer-welfare optimal solution.
 
         Returns:
-            PrimalSolution: summarizes the solution including profits and cut information.
+            BranchPrimalResult: the primary solution (with stability duals and, if requested,
+                deviation routes), the number of cuts it added, and the welfare solutions.
         """
+        pm = self._build_primal_model(branch, sol_type)
 
-        # first get all valid intermediary selections
-        # consistent with branch forced match/unmatch restrictions
-        valid_intermediary_sets = [
-            intermediary_set
-            for intermediary_set in self.intermediary_set_to_cost
-            if self._is_valid_intermediary_set(branch, intermediary_set)
-        ]
-        n_valid_intermediary_sets = len(valid_intermediary_sets)
-
-        # create a new model
-        model = gp.Model("Primal")
-        model.setParam("OutputFlag", 0)
-        model.setParam("Threads", self.params.threads)
-        if self.params.lp_method is not None:
-            model.setParam("Method", self.params.lp_method)
-
-        # create payment variables for each farmer and intermediary
-        farmer_payment_vars = model.addVars(
-            self.farmer_ids, vtype=gp.GRB.CONTINUOUS, lb=0.0, name="farmer_payment"
+        primary_rows, platform_profit = self._optimize_with_stabilization(
+            pm, pm.platform_profit, f"Primary primal solve ({sol_type})"
         )
-
-        intermediary_profit_vars = model.addVars(
-            self.intermediary_ids, vtype=gp.GRB.CONTINUOUS, lb=0.0, name="intermediary_profit"
-        )
-
-        # create variables to indicate if intermediary set is used
-        intermediary_set_prob_vars = model.addVars(
-            list(range(n_valid_intermediary_sets)),
-            vtype=gp.GRB.CONTINUOUS,
-            lb=0.0,
-            ub=1.0,
-            name="intermediary_set_probs",
-        )
-
-        # create variables for stability constraints
-        eta = model.addVars(self.intermediary_ids, vtype=gp.GRB.CONTINUOUS, lb=0.0, name="eta")
-        kappa = model.addVars(
-            [
-                (intermediary.id, hist_set_index)
-                for intermediary in self.instance.intermediaries
-                for hist_set_index in range(len(self.active_hist_sets[intermediary.id]))
-            ],
-            vtype=gp.GRB.CONTINUOUS,
-            lb=-float("inf"),
-            name="kappa",
-        )
-
-        # constraint 1: sum of set selection probabilities equal one
-        model.addConstr(
-            gp.quicksum(intermediary_set_prob_vars[k] for k in range(n_valid_intermediary_sets))
-            == 1,
-            "set_probs_sum",
-        )
-
-        # constraints 2, 3: forced matched/unmatched intermediaries must be matched/unmatched
-        intermediary_matched = {}
-        for intermediary_id in self.intermediary_ids:
-            intermediary_matched[intermediary_id] = gp.quicksum(
-                intermediary_set_prob_vars[k]
-                for k in range(n_valid_intermediary_sets)
-                if intermediary_id in valid_intermediary_sets[k]
-            )
-
-        for intermediary_id in branch.forced_match:
-            model.addConstr(
-                intermediary_matched[intermediary_id] == 1,
-                f"intermediary_matched_{intermediary_id}",
-            )
-
-        for intermediary_id in branch.forced_unmatch:
-            model.addConstr(
-                intermediary_matched[intermediary_id] == 0,
-                f"intermediary_unmatched_{intermediary_id}",
-            )
-
-        # constraint 4: if applicable, do not pay unmatched intermediaries
-        if sol_type in ["exact", "forced_lower_bound"]:
-            if not self.options.pay_unmatched:
-                for intermediary in self.instance.intermediaries:
-                    model.addConstr(
-                        intermediary_profit_vars[intermediary.id]
-                        <= intermediary_matched[intermediary.id]
-                        * intermediary.capacity
-                        * self.instance.fruit_price_per_ton
-                    )
-
-        # constraint 5: if applicable, do not pay unmatched intermediaries (forced unmatch)
-        if not self.options.pay_unmatched:
-            model.addConstrs(
-                intermediary_profit_vars[intermediary_id] <= 0
-                for intermediary_id in branch.forced_unmatch
-            )
-
-        # constraint 6: if applicable, force to use min cost set
-        if sol_type in ["forced_upper_bound", "forced_lower_bound"]:
-            index_min_cost_set = valid_intermediary_sets.index(branch.min_cost_set)
-            model.addConstr(
-                intermediary_set_prob_vars[index_min_cost_set] == 1, 
-                "forced_selection"
-            )
-
-        # constraint 7: constrain kappa to be the max deviation
-        #   opportunity from historical set (for subset)
-        # cuts kept per route for SolverOptions.record_deviation_routes
-        route_cuts: dict[frozenset[str], tuple[Route, dict[tuple[str, int], gp.Constr]]] = {}
-        for route in self.route_by_farmer_ids_set:
-            route_cuts[route] = (
-                self.route_by_farmer_ids_set[route],
-                self._add_stability_cuts_for_route(
-                    model, eta, kappa, farmer_payment_vars, self.route_by_farmer_ids_set[route]
-                ),
-            )
-
-        # constraint 8: payment must be >= avg worst-case deviation
-        #   opportunity from hist set + robust premium
-        epsilons = self.epsilons
-        stability_constrs = {}
-        for intermediary in self.instance.intermediaries:
-            # note that constraint 7 makes kappa equal to max deviation
-            #   opportunity from historical set
-            n_hist_sets = len(self.active_hist_sets[intermediary.id])
-            avg_deviation_payoff = (
-                1
-                / n_hist_sets
-                * gp.quicksum(
-                    kappa[intermediary.id, hist_set_index]
-                    for hist_set_index in range(n_hist_sets)
-                )
-            )
-            stability_constrs[intermediary.id] = model.addConstr(
-                intermediary_profit_vars[intermediary.id]
-                >= avg_deviation_payoff + eta[intermediary.id] * epsilons[intermediary.id],
-                f"stability_{intermediary.id}",
-            )
-
-        # impose optional constraints for farmer structured payments and intermediary domination
-        fixed_payment = None
-        payment_per_quantity = None
-        paved_distance_penalty = None
-        dirt_distance_penalty = None
-        if self.options.structured_farmer_payments:
-            fixed_payment = model.addVar(
-                vtype=gp.GRB.CONTINUOUS, lb=-float("inf"), name="fixed_payment"
-            )
-            payment_per_quantity = model.addVar(
-                vtype=gp.GRB.CONTINUOUS, lb=0.0, name="payment_per_quantity"
-            )
-            paved_distance_penalty = model.addVar(
-                vtype=gp.GRB.CONTINUOUS, lb=0.0, name="paved_distance_penalty"
-            )
-            dirt_distance_penalty = model.addVar(
-                vtype=gp.GRB.CONTINUOUS, lb=0.0, name="dirt_distance_penalty"
-            )
-
-            for farmer in self.instance.farmers:
-                base_payments = fixed_payment + payment_per_quantity * farmer.quantity
-                paved_penalty = (
-                    paved_distance_penalty
-                    * (farmer.paved_to_mill > self.PAVED_THRESHOLD)
-                    * farmer.quantity
-                )
-                dirt_penalty = (
-                    dirt_distance_penalty
-                    * (farmer.dirt_to_mill > self.DIRT_THRESHOLD)
-                    * farmer.quantity
-                )
-                # net payment should equal fixed payment plus per-quantity payment minus penalties
-                model.addConstr(
-                    farmer_payment_vars[farmer.id] == base_payments - paved_penalty - dirt_penalty,
-                    f"structured_farmer_payment_{farmer.id}",
-                )
-
-        if self.options.dominance_constraints:
-            self.output.collection("Applied dominance relations", self.dominance_relations)
-
-            if not self.dominance_relations:
-                self.output.warning(
-                    "Domination is enabled, but no dominance relations were generated."
-                )
-            for intermediary_id_1, intermediary_id_2 in self.dominance_relations:
-                model.addConstr(
-                    intermediary_profit_vars[intermediary_id_1]
-                    >= intermediary_profit_vars[intermediary_id_2],
-                    f"domination_constraint_{intermediary_id_1}_{intermediary_id_2}",
-                )
-
-        # set objective
-        total_fruit_value = sum(
-            farmer.quantity * self.instance.fruit_price_per_ton 
-            for farmer in self.instance.farmers
-        )
-        total_farmer_payments = gp.quicksum(
-            farmer_payment_vars[farmer.id] for farmer in self.instance.farmers
-        )
-        total_intermediary_profits = gp.quicksum(
-            intermediary_profit_vars[intermediary.id]
-            for intermediary in self.instance.intermediaries
-        )
-        expected_intermediary_costs = gp.quicksum(
-            intermediary_set_prob_vars[k]
-            * self.intermediary_set_to_cost[valid_intermediary_sets[k]]
-            for k in range(n_valid_intermediary_sets)
-        )
-        platform_profit_expr = (
-            total_fruit_value
-            - total_farmer_payments
-            - total_intermediary_profits
-            - expected_intermediary_costs
-        )
-
-        def add_violated_stability_cuts() -> int:
-            """
-            Check whether optimizer solution violates stability constraints
-            and adds cuts accordingly.
-
-            Returns:
-                int: number of new stability cuts added to prevent current violations.
-            """
-            start_callback_time = time.perf_counter()
-            eta_val = model.getAttr("X", eta)
-            kappa_val = model.getAttr("X", kappa)
-            farmer_payments = model.getAttr("X", farmer_payment_vars)
-
-            new_route_by_farmer_ids_set = {}
-
-            new_rows = 0
-            for intermediary in self.instance.intermediaries:
-                for hist_set_index, hist_set in enumerate(self.active_hist_sets[intermediary.id]):
-                    # construct prize for each farmer, with quantity
-                    # outside historical set incurring eta penalty
-                    prizes = {}
-                    for farmer in self.instance.farmers:
-                        farmer_payment = farmer_payments[farmer.id]
-
-                        quantity_outside_hist_set = (
-                            farmer.quantity if farmer.id not in hist_set else 0.0
-                        )
-
-                        prizes[farmer.id] = (
-                            farmer.quantity * self.instance.fruit_price_per_ton
-                            - farmer_payment
-                            - eta_val[intermediary.id] * quantity_outside_hist_set
-                        )
-
-                    # solve the prize-collecting TSP
-                    start_tsp_time = time.perf_counter()
-                    candidate_routes, candidate_objs = self.tsp_solver.solve(prizes)
-                    
-                    if not candidate_routes:
-                        self.output.warning(
-                            f"TSP returned no feasible routes for {intermediary.id}; "
-                            f"hist_set_index={hist_set_index}"
-                        )
-                    self.time_usage["tsp"] += time.perf_counter() - start_tsp_time
-
-                    # loop through routes and add cuts to stabilize violations
-                    for route, obj in zip(candidate_routes, candidate_objs, strict=True):
-                        if not route.farmers:
-                            continue
-
-                        violation = (
-                            obj
-                            - kappa_val[intermediary.id, hist_set_index]
-                            - self.het_costs[intermediary.id]
-                        )
-
-                        farmer_ids_set = frozenset([farmer.id for farmer in route.farmers])
-                        
-                        # add cuts if unstable and farmer set not encountered before
-                        if (
-                            violation > Optimizer.CUT_TOL
-                            and farmer_ids_set not in new_route_by_farmer_ids_set
-                            and farmer_ids_set not in self.route_by_farmer_ids_set 
-                        ):
-                            start_time = time.perf_counter()
-                            route_cuts[farmer_ids_set] = (
-                                route,
-                                self._add_stability_cuts_for_route(
-                                    model, eta, kappa, farmer_payment_vars, route
-                                ),
-                            )
-                            new_rows += 1
-                            self.time_usage["adding_constraints_found"] += (
-                                time.perf_counter() - start_time
-                            )
-
-                            new_route_by_farmer_ids_set[farmer_ids_set] = route
-
-            self.route_by_farmer_ids_set.update(new_route_by_farmer_ids_set)
-
-            self.time_usage["callback"] += time.perf_counter() - start_callback_time
-
-            return new_rows
-
-        def optimize_with_stabilization(
-            objective: gp.LinExpr,
-            context: str,
-        ) -> tuple[int, float]:
-            
-            model.setObjective(objective, gp.GRB.MAXIMIZE)
-
-            rows_added = 0
-
-            while True:
-                if self.interruptible and self.time_limit_reached():
-                    raise SearchTimeLimit(context)
-                start = time.perf_counter()
-                self._optimize_lp(model, context)
-                self.time_usage["solving"] += time.perf_counter() - start
-
-                new_rows = add_violated_stability_cuts()
-                rows_added += new_rows
-
-                if new_rows == 0:
-                    return rows_added, model.ObjVal
-
-        def _extract_result(
-            model, 
-            platform_profit, 
-            payment_per_quantity, 
-            paved_distance_penalty, 
-            dirt_distance_penalty
-        ):
-            intermediary_profits = {
-                intermediary.id: intermediary_profit_vars[intermediary.id].X
-                for intermediary in self.instance.intermediaries
-            }
-            farmer_payments = {
-                farmer.id: farmer_payment_vars[farmer.id].X 
-                for farmer in self.instance.farmers
-            }
-            raw_set_probabilities = model.getAttr(
-                "X",
-                intermediary_set_prob_vars,
-            )
-
-            set_probabilities = {
-                valid_intermediary_sets[k]: raw_set_probabilities[k]
-                for k in range(n_valid_intermediary_sets)
-            }
-            expected_intermediary_cost = gp.quicksum(
-                intermediary_set_prob_vars[k]
-                * self.intermediary_set_to_cost[valid_intermediary_sets[k]]
-                for k in range(n_valid_intermediary_sets)
-            ).getValue()
-
-            result = OptimizationResult(
-                intermediary_set_probabilities=set_probabilities,
-                farmer_payments=farmer_payments,
-                intermediary_profits=intermediary_profits,
-                platform_profit=platform_profit,
-                expected_intermediary_cost=expected_intermediary_cost
-            )
-
-            if (
-                payment_per_quantity is not None
-                and paved_distance_penalty is not None
-                and dirt_distance_penalty is not None
-            ):
-                result.payment_per_quantity = payment_per_quantity.X
-                result.paved_distance_penalty = paved_distance_penalty.X
-                result.dirt_distance_penalty = dirt_distance_penalty.X
-
-            return result
-
-
-        # extract solution information and add to solution summary
-        primary_rows, platform_profit = optimize_with_stabilization(
-            platform_profit_expr,
-            f"Primary primal solve ({sol_type})",
-        )
-
-        primary_result = _extract_result(
-            model=model,
-            platform_profit=platform_profit,
-            payment_per_quantity=payment_per_quantity,
-            paved_distance_penalty=paved_distance_penalty,
-            dirt_distance_penalty=dirt_distance_penalty
-        )
+        primary_result = self._extract_primal_result(pm, platform_profit)
         # duals of the primary solve, read before the welfare re-optimizations change the model
         primary_result.eta = {
-            intermediary_id: eta[intermediary_id].X for intermediary_id in self.intermediary_ids
+            intermediary_id: pm.eta[intermediary_id].X for intermediary_id in self.intermediary_ids
         }
         primary_result.stability_duals = {
-            intermediary_id: constr.Pi for intermediary_id, constr in stability_constrs.items()
+            intermediary_id: constr.Pi for intermediary_id, constr in pm.stability_constrs.items()
         }
         if self.options.record_deviation_routes:
             primary_result.deviation_routes = self._deviation_routes_from_duals(
-                route_cuts, farmer_payment_vars
+                pm.route_cuts, pm.farmer_payment
             )
 
         if not compute_intermediary_welfare and not compute_farmer_welfare:
@@ -844,57 +522,34 @@ class Optimizer:
             )
 
         # re-optimization of degenerate solutions (since there can be multiple optimal solutions)
-        model.addConstr(
-            platform_profit_expr >= model.ObjVal - Optimizer.PRIMARY_OBJECTIVE_TOL, "optimality"
+        pm.model.addConstr(
+            pm.platform_profit >= pm.model.ObjVal - Optimizer.PRIMARY_OBJECTIVE_TOL, "optimality"
         )
 
+        max_intermediary_welfare = max_intermediary_welfare_result = None
         if compute_intermediary_welfare:
-            # re-optimize to get max intermediary welfare solution
             intermediary_welfare = gp.quicksum(
-                intermediary_profit_vars[intermediary_id] 
+                pm.intermediary_profit[intermediary_id]
                 for intermediary_id in self.intermediary_ids
             )
-
-            _, max_intermediary_welfare = optimize_with_stabilization(
-                intermediary_welfare,
-                "Maximum intermediary-welfare solve",
+            _, max_intermediary_welfare = self._optimize_with_stabilization(
+                pm, intermediary_welfare, "Maximum intermediary-welfare solve"
+            )
+            max_intermediary_welfare_result = self._extract_primal_result(
+                pm, pm.platform_profit.getValue()
             )
 
-            # extract solution information and add to solution summary
-            max_intermediary_welfare_platform_profit = platform_profit_expr.getValue()
-            max_intermediary_welfare_result = _extract_result(
-                model=model,
-                platform_profit=max_intermediary_welfare_platform_profit,
-                payment_per_quantity=payment_per_quantity,
-                paved_distance_penalty=paved_distance_penalty,
-                dirt_distance_penalty=dirt_distance_penalty
-            )
-        else:
-            max_intermediary_welfare = None
-            max_intermediary_welfare_result = None
-
+        max_farmer_welfare = max_farmer_welfare_result = None
         if compute_farmer_welfare:
-            # re-optimize to get max farmer welfare solution
             farmer_welfare = gp.quicksum(
-                farmer_payment_vars[farmer.id] for farmer in self.instance.farmers
+                pm.farmer_payment[farmer.id] for farmer in self.instance.farmers
             )
-
-            _, max_farmer_welfare = optimize_with_stabilization(
-                farmer_welfare,
-                "Maximum farmer-welfare solve",
+            _, max_farmer_welfare = self._optimize_with_stabilization(
+                pm, farmer_welfare, "Maximum farmer-welfare solve"
             )
-
-            max_farmer_welfare_platform_profit = platform_profit_expr.getValue()
-            max_farmer_welfare_result = _extract_result(
-                model=model,
-                platform_profit=max_farmer_welfare_platform_profit,
-                payment_per_quantity=payment_per_quantity,
-                paved_distance_penalty=paved_distance_penalty,
-                dirt_distance_penalty=dirt_distance_penalty
+            max_farmer_welfare_result = self._extract_primal_result(
+                pm, pm.platform_profit.getValue()
             )
-        else:
-            max_farmer_welfare = None
-            max_farmer_welfare_result = None
 
         self.output.subsection("Primal Solve Result")
         self.output.metric("Platform profit", platform_profit)
@@ -908,107 +563,463 @@ class Optimizer:
             max_farmer_welfare_result=max_farmer_welfare_result
         )
 
-
-    def solve_dual_for_branch(self, branch: Branch) -> BranchDualResult:
-        """Construct and solve the dual LP for a given branch.
-
-        The dual problem is used to generate new columns via a
-        pricing subproblem.  It returns the objective value and the number of
-        columns added.
-
-        Args:
-            branch (Branch): branch whose dual LP is to be solved.
-
-        Returns:
-            dict[str, float | int]: a dict containing the objective value
-                and the number of columns added.
-        """
-
-        model = gp.Model("Dual")
+    def _new_lp(self, name: str) -> gp.Model:
+        """An empty Gurobi LP with the optimizer's threads and LP method, log off."""
+        model = gp.Model(name)
         model.setParam("OutputFlag", 0)
         model.setParam("Threads", self.params.threads)
         if self.params.lp_method is not None:
             model.setParam("Method", self.params.lp_method)
+        return model
 
-        # create dual variables
-        # dual variable corresponding to route-based stability cuts
+    def _build_primal_model(self, branch: Branch, sol_type: str) -> "_PrimalModel":
+        """
+        Build the primal LP of a branch (variables, constraints 1-8, options, objective).
+
+        The creation order of variables and constraints is part of the result: Gurobi's
+        path, and so which of several optimal solutions it returns, depends on it.
+
+        Constraints:
+            1. the set probabilities sum to one;
+            2-3. forced matched / unmatched intermediaries are matched with probability 1 / 0;
+            4. (`exact`, `forced_lower_bound`, unless pay_unmatched) an intermediary is paid
+               at most K p times its probability of being matched;
+            5. (unless pay_unmatched) forced-unmatched intermediaries are not paid;
+            6. (`forced_*`) the branch's min-cost set is used with probability 1;
+            7. stability cuts for every route generated so far: kappa_{t,k} is at least the
+               deviation profit of the route against historical set k;
+            8. stability: pi_t >= mean_k kappa_{t,k} + eta_t eps_t.
+        Optional: structured farmer payments, dominance between intermediaries.
+        """
+        # all catalogued intermediary sets consistent with the branch's restrictions
+        valid_sets = [
+            intermediary_set
+            for intermediary_set in self.intermediary_set_to_cost
+            if self._is_valid_intermediary_set(branch, intermediary_set)
+        ]
+        n_sets = len(valid_sets)
+
+        model = self._new_lp("Primal")
+
+        farmer_payment = model.addVars(
+            self.farmer_ids, vtype=gp.GRB.CONTINUOUS, lb=0.0, name="farmer_payment"
+        )
+        intermediary_profit = model.addVars(
+            self.intermediary_ids, vtype=gp.GRB.CONTINUOUS, lb=0.0, name="intermediary_profit"
+        )
+        set_prob = model.addVars(
+            list(range(n_sets)),
+            vtype=gp.GRB.CONTINUOUS,
+            lb=0.0,
+            ub=1.0,
+            name="intermediary_set_probs",
+        )
+        # eta_t: price of t's ambiguity budget; kappa_{t,k}: t's best deviation profit
+        # against historical set k
+        eta = model.addVars(self.intermediary_ids, vtype=gp.GRB.CONTINUOUS, lb=0.0, name="eta")
+        kappa = model.addVars(
+            [
+                (intermediary.id, hist_set_index)
+                for intermediary in self.instance.intermediaries
+                for hist_set_index in range(len(self.active_hist_sets[intermediary.id]))
+            ],
+            vtype=gp.GRB.CONTINUOUS,
+            lb=-float("inf"),
+            name="kappa",
+        )
+
+        # constraint 1: set probabilities sum to one
+        model.addConstr(
+            gp.quicksum(set_prob[k] for k in range(n_sets)) == 1,
+            "set_probs_sum",
+        )
+
+        # constraints 2, 3: forced matched / unmatched intermediaries
+        matched = {
+            intermediary_id: gp.quicksum(
+                set_prob[k] for k in range(n_sets) if intermediary_id in valid_sets[k]
+            )
+            for intermediary_id in self.intermediary_ids
+        }
+        for intermediary_id in branch.forced_match:
+            model.addConstr(
+                matched[intermediary_id] == 1,
+                f"intermediary_matched_{intermediary_id}",
+            )
+        for intermediary_id in branch.forced_unmatch:
+            model.addConstr(
+                matched[intermediary_id] == 0,
+                f"intermediary_unmatched_{intermediary_id}",
+            )
+
+        # constraint 4: do not pay unmatched intermediaries (K p bounds any payment)
+        if sol_type in ["exact", "forced_lower_bound"] and not self.options.pay_unmatched:
+            for intermediary in self.instance.intermediaries:
+                model.addConstr(
+                    intermediary_profit[intermediary.id]
+                    <= matched[intermediary.id]
+                    * intermediary.capacity
+                    * self.instance.fruit_price_per_ton
+                )
+
+        # constraint 5: do not pay forced-unmatched intermediaries
+        if not self.options.pay_unmatched:
+            model.addConstrs(
+                intermediary_profit[intermediary_id] <= 0
+                for intermediary_id in branch.forced_unmatch
+            )
+
+        # constraint 6: use the branch's min-cost set
+        if sol_type in ["forced_upper_bound", "forced_lower_bound"]:
+            model.addConstr(
+                set_prob[valid_sets.index(branch.min_cost_set)] == 1,
+                "forced_selection"
+            )
+
+        pm = _PrimalModel(
+            model=model, sol_type=sol_type, valid_sets=valid_sets,
+            farmer_payment=farmer_payment, intermediary_profit=intermediary_profit,
+            set_prob=set_prob, eta=eta, kappa=kappa,
+        )
+
+        # constraint 7: stability cuts for the routes generated so far
+        for route_key, route in self.route_by_farmer_ids_set.items():
+            pm.route_cuts[route_key] = (
+                route, self._add_stability_cuts_for_route(model, eta, kappa, farmer_payment, route)
+            )
+
+        # constraint 8: payment covers the worst-case expected deviation profit
+        for intermediary in self.instance.intermediaries:
+            n_hist_sets = len(self.active_hist_sets[intermediary.id])
+            mean_deviation_profit = (
+                1
+                / n_hist_sets
+                * gp.quicksum(
+                    kappa[intermediary.id, hist_set_index]
+                    for hist_set_index in range(n_hist_sets)
+                )
+            )
+            pm.stability_constrs[intermediary.id] = model.addConstr(
+                intermediary_profit[intermediary.id]
+                >= mean_deviation_profit + eta[intermediary.id] * self.epsilons[intermediary.id],
+                f"stability_{intermediary.id}",
+            )
+
+        if self.options.structured_farmer_payments:
+            self._add_structured_farmer_payments(pm)
+        if self.options.dominance_constraints:
+            self._add_dominance_constraints(pm)
+
+        # platform profit: fruit value - farmer payments - intermediary payments - expected cost
+        total_fruit_value = sum(
+            farmer.quantity * self.instance.fruit_price_per_ton
+            for farmer in self.instance.farmers
+        )
+        total_farmer_payments = gp.quicksum(
+            farmer_payment[farmer.id] for farmer in self.instance.farmers
+        )
+        total_intermediary_profits = gp.quicksum(
+            intermediary_profit[intermediary.id]
+            for intermediary in self.instance.intermediaries
+        )
+        pm.platform_profit = (
+            total_fruit_value
+            - total_farmer_payments
+            - total_intermediary_profits
+            - self._expected_set_cost(pm)
+        )
+        return pm
+
+    def _add_structured_farmer_payments(self, pm: "_PrimalModel") -> None:
+        """Farmer payments follow one schedule: a fixed payment plus a per-ton payment, minus
+        per-ton penalties for farmers beyond the paved / dirt distance thresholds."""
+        model = pm.model
+        pm.fixed_payment = model.addVar(
+            vtype=gp.GRB.CONTINUOUS, lb=-float("inf"), name="fixed_payment"
+        )
+        pm.payment_per_quantity = model.addVar(
+            vtype=gp.GRB.CONTINUOUS, lb=0.0, name="payment_per_quantity"
+        )
+        pm.paved_distance_penalty = model.addVar(
+            vtype=gp.GRB.CONTINUOUS, lb=0.0, name="paved_distance_penalty"
+        )
+        pm.dirt_distance_penalty = model.addVar(
+            vtype=gp.GRB.CONTINUOUS, lb=0.0, name="dirt_distance_penalty"
+        )
+        for farmer in self.instance.farmers:
+            base_payments = pm.fixed_payment + pm.payment_per_quantity * farmer.quantity
+            paved_penalty = (
+                pm.paved_distance_penalty
+                * (farmer.paved_to_mill > self.PAVED_THRESHOLD)
+                * farmer.quantity
+            )
+            dirt_penalty = (
+                pm.dirt_distance_penalty
+                * (farmer.dirt_to_mill > self.DIRT_THRESHOLD)
+                * farmer.quantity
+            )
+            model.addConstr(
+                pm.farmer_payment[farmer.id] == base_payments - paved_penalty - dirt_penalty,
+                f"structured_farmer_payment_{farmer.id}",
+            )
+
+    def _report_dominance_relations(self) -> None:
+        self.output.collection("Applied dominance relations", self.dominance_relations)
+        if not self.dominance_relations:
+            self.output.warning("Domination is enabled, but no dominance relations were generated.")
+
+    def _add_dominance_constraints(self, pm: "_PrimalModel") -> None:
+        """A dominating intermediary is paid at least as much as the one it dominates."""
+        self._report_dominance_relations()
+        for intermediary_id_1, intermediary_id_2 in self.dominance_relations:
+            pm.model.addConstr(
+                pm.intermediary_profit[intermediary_id_1]
+                >= pm.intermediary_profit[intermediary_id_2],
+                f"domination_constraint_{intermediary_id_1}_{intermediary_id_2}",
+            )
+
+    def _expected_set_cost(self, pm: "_PrimalModel") -> gp.LinExpr:
+        """Expected transportation cost: sum over valid sets of probability x set cost."""
+        return gp.quicksum(
+            pm.set_prob[k] * self.intermediary_set_to_cost[pm.valid_sets[k]]
+            for k in range(len(pm.valid_sets))
+        )
+
+    def _deviation_prizes(
+        self,
+        farmer_payments: Mapping[str, float],
+        eta_value: float,
+        hist_set: frozenset[str],
+    ) -> dict[str, float]:
+        """
+        Prize of each farmer for a deviating intermediary: the fruit's value, minus the
+        payment the farmer gets from the platform, minus eta for each ton outside the
+        intermediary's historical set (the ambiguity budget it uses).
+
+        The route oracle maximizes total prize minus route cost over capacity-feasible
+        routes, so its value is the intermediary's deviation profit before fixed costs.
+        """
+        price = self.instance.fruit_price_per_ton
+        return {
+            farmer.id: farmer.quantity * price
+            - farmer_payments[farmer.id]
+            - eta_value * (farmer.quantity if farmer.id not in hist_set else 0.0)
+            for farmer in self.instance.farmers
+        }
+
+    def _separate_stability_cuts(self, pm: "_PrimalModel") -> int:
+        """
+        Add a cut for every route violating some intermediary's stability at the current
+        LP solution. For each intermediary t and historical set k, the route oracle finds
+        t's most profitable deviations given the current payments and eta_t; a route whose
+        profit exceeds kappa_{t,k} by more than CUT_TOL, and that has no cuts yet, gets
+        cuts for every (intermediary, historical set).
+
+        Returns:
+            int: number of new routes cut.
+        """
+        start_callback_time = time.perf_counter()
+        eta_val = pm.model.getAttr("X", pm.eta)
+        kappa_val = pm.model.getAttr("X", pm.kappa)
+        farmer_payments = pm.model.getAttr("X", pm.farmer_payment)
+
+        new_route_by_farmer_ids_set = {}
+        new_rows = 0
+        for intermediary in self.instance.intermediaries:
+            for hist_set_index, hist_set in enumerate(self.active_hist_sets[intermediary.id]):
+                prizes = self._deviation_prizes(
+                    farmer_payments, eta_val[intermediary.id], hist_set
+                )
+
+                start_tsp_time = time.perf_counter()
+                candidate_routes, candidate_objs = self.tsp_solver.solve(prizes)
+                if not candidate_routes:
+                    self.output.warning(
+                        f"TSP returned no feasible routes for {intermediary.id}; "
+                        f"hist_set_index={hist_set_index}"
+                    )
+                self.time_usage["tsp"] += time.perf_counter() - start_tsp_time
+
+                for route, obj in zip(candidate_routes, candidate_objs, strict=True):
+                    if not route.farmers:
+                        continue
+                    violation = (
+                        obj
+                        - kappa_val[intermediary.id, hist_set_index]
+                        - self.het_costs[intermediary.id]
+                    )
+                    farmer_ids_set = frozenset([farmer.id for farmer in route.farmers])
+                    # cut if unstable and the farmer set has no cuts yet
+                    if (
+                        violation > Optimizer.CUT_TOL
+                        and farmer_ids_set not in new_route_by_farmer_ids_set
+                        and farmer_ids_set not in self.route_by_farmer_ids_set
+                    ):
+                        start_time = time.perf_counter()
+                        pm.route_cuts[farmer_ids_set] = (
+                            route,
+                            self._add_stability_cuts_for_route(
+                                pm.model, pm.eta, pm.kappa, pm.farmer_payment, route
+                            ),
+                        )
+                        new_rows += 1
+                        self.time_usage["adding_constraints_found"] += (
+                            time.perf_counter() - start_time
+                        )
+                        new_route_by_farmer_ids_set[farmer_ids_set] = route
+
+        self.route_by_farmer_ids_set.update(new_route_by_farmer_ids_set)
+        self.time_usage["callback"] += time.perf_counter() - start_callback_time
+        return new_rows
+
+    def _optimize_with_stabilization(
+        self,
+        pm: "_PrimalModel",
+        objective: gp.LinExpr,
+        context: str,
+    ) -> tuple[int, float]:
+        """
+        Maximize `objective`, adding violated stability cuts and re-solving until none is
+        violated. Raises SearchTimeLimit between rounds once an interruptible search runs
+        out of time.
+
+        Returns:
+            tuple[int, float]: routes cut in total, and the final objective value.
+        """
+        pm.model.setObjective(objective, gp.GRB.MAXIMIZE)
+        rows_added = 0
+        while True:
+            if self.interruptible and self.time_limit_reached():
+                raise SearchTimeLimit(context)
+            start = time.perf_counter()
+            self._optimize_lp(pm.model, context)
+            self.time_usage["solving"] += time.perf_counter() - start
+
+            new_rows = self._separate_stability_cuts(pm)
+            rows_added += new_rows
+            if new_rows == 0:
+                return rows_added, pm.model.ObjVal
+
+    def _extract_primal_result(
+        self, pm: "_PrimalModel", platform_profit: float
+    ) -> OptimizationResult:
+        """The current LP solution: payments, set probabilities, expected cost."""
+        intermediary_profits = {
+            intermediary.id: pm.intermediary_profit[intermediary.id].X
+            for intermediary in self.instance.intermediaries
+        }
+        farmer_payments = {
+            farmer.id: pm.farmer_payment[farmer.id].X
+            for farmer in self.instance.farmers
+        }
+        raw_set_probabilities = pm.model.getAttr("X", pm.set_prob)
+        set_probabilities = {
+            pm.valid_sets[k]: raw_set_probabilities[k] for k in range(len(pm.valid_sets))
+        }
+        result = OptimizationResult(
+            intermediary_set_probabilities=set_probabilities,
+            farmer_payments=farmer_payments,
+            intermediary_profits=intermediary_profits,
+            platform_profit=platform_profit,
+            expected_intermediary_cost=self._expected_set_cost(pm).getValue(),
+        )
+        if pm.payment_per_quantity is not None:
+            result.payment_per_quantity = pm.payment_per_quantity.X
+            result.paved_distance_penalty = pm.paved_distance_penalty.X
+            result.dirt_distance_penalty = pm.dirt_distance_penalty.X
+        return result
+
+    # -------------------------------------------------------------------- dual LP of a branch
+
+    def solve_dual_for_branch(self, branch: Branch) -> BranchDualResult:
+        """
+        Solve the dual of the branch's primal LP, generating intermediary sets as columns.
+
+        The dual's constraints are indexed by intermediary sets (the primal's set
+        probabilities). Starting from the catalogued sets valid for the branch, the pricing
+        problem (`_get_best_intermediary_set` with prizes lambda_t K p) adds the most
+        violated set until none is violated by more than COLUMN_TOL. New sets join the
+        catalogue. Without constraint 4 (pay_unmatched) the dual has no pricing step.
+
+        The dual objective bounds the branch's profit from above; the routes (stability
+        cuts) are the ones generated by earlier primal solves.
+
+        Args:
+            branch (Branch): branch whose dual LP is solved.
+
+        Returns:
+            BranchDualResult: the dual objective and the number of sets added.
+        """
+        dm = self._build_dual_model(branch)
+        self._optimize_lp(dm.model, "Initial dual solve")
+        n_added_cols = self._dual_column_generation(dm, branch) if dm.lamb is not None else 0
+        return BranchDualResult(objective_value=dm.model.ObjVal, n_added_columns=n_added_cols)
+
+    def _build_dual_model(self, branch: Branch) -> "_DualModel":
+        """
+        Build the dual LP of a branch. Dual variables (primal constraint they price):
+            alpha_{t,k,R} >= 0  stability cut of route R for (t, k)         [7]
+            beta (free)         set probabilities sum to one                [1]
+            lambda_t >= 0       no payment when unmatched (unless allowed)   [4]
+            mu_t >= 0           stability of t                               [8]
+            gamma_f (free)      structured payment of f (optional)
+            D_{t,u} >= 0        dominance t over u (optional)
+        Dual constraints follow the primal variables: farmer payments (1), intermediary
+        payments (2), set probabilities (3), eta (4), kappa (5), structured-payment
+        variables (optional).
+
+        The creation order of variables and constraints is part of the result (see
+        `_build_primal_model`).
+        """
+        model = self._new_lp("Dual")
+        hist_sets = self.active_hist_sets
+        routes = self.route_by_farmer_ids_set
+        price = self.instance.fruit_price_per_ton
+
         alpha = model.addVars(
             [
-                (intermediary.id, hist_set_index, route_set_index)
-                for intermediary in self.instance.intermediaries            
-                for hist_set_index in range(len(self.active_hist_sets[intermediary.id]))
-                for route_set_index in self.route_by_farmer_ids_set
+                (intermediary.id, hist_set_index, route_key)
+                for intermediary in self.instance.intermediaries
+                for hist_set_index in range(len(hist_sets[intermediary.id]))
+                for route_key in routes
             ],
             vtype=gp.GRB.CONTINUOUS,
             lb=0.0,
         )
-
-        # dual variable corresponding to constraint that intermediary set probabilities sum to one
         beta = model.addVar(vtype=gp.GRB.CONTINUOUS, lb=-float("inf"), name="beta")
-
-        # dual variable corresponding to constraint that unmatched intermediaries are not paid
-        lamb: gp.tupledict | None = None
-
+        lamb = None
         if not self.options.pay_unmatched:
             lamb = model.addVars(
-                self.intermediary_ids, 
-                vtype=gp.GRB.CONTINUOUS, 
-                lb=0.0, 
-                name="lamb"
+                self.intermediary_ids, vtype=gp.GRB.CONTINUOUS, lb=0.0, name="lamb"
             )
-
-        # dual variables corresponding to intermediary-payment stability constraints
         mu = model.addVars(self.intermediary_ids, vtype=gp.GRB.CONTINUOUS, lb=0.0, name="mu")
-
-        # optional dual variables corresponding to optional primal
-        #   structured farmer payment and domination constraints
-        gamma: gp.tupledict | None = None
+        gamma = None
         if self.options.structured_farmer_payments:
             gamma = model.addVars(
                 self.farmer_ids, vtype=gp.GRB.CONTINUOUS, lb=-float("inf"), name="gamma"
             )
-
-        D: gp.tupledict | None = None
+        D = None
         if self.options.dominance_constraints:
-            self.output.collection("Applied dominance relations", self.dominance_relations)
-
-            if not self.dominance_relations:
-                self.output.warning(
-                    "Domination is enabled, but no dominance relations were generated."
-                )
+            self._report_dominance_relations()
             D = model.addVars(
                 self.dominance_relations, vtype=gp.GRB.CONTINUOUS, lb=0.0, name="D"
             )
 
-        # dual constraint 1: corresponds to farmer_payment_vars in primal
-        if gamma is not None:
-            for farmer in self.instance.farmers:
-                model.addConstr(
-                    gamma[farmer.id]
-                    - 1
-                    + gp.quicksum(
-                        alpha[intermediary.id, hist_set_index, route_set_index]
-                        * (farmer.id in route_set_index)
-                        for intermediary in self.instance.intermediaries
-                        for hist_set_index in range(len(self.active_hist_sets[intermediary.id]))
-                        for route_set_index in self.route_by_farmer_ids_set
-                    )
-                    <= 0
-                )
-        else:
-            for farmer in self.instance.farmers:
-                model.addConstr(
-                    -1
-                    + gp.quicksum(
-                        alpha[intermediary.id, hist_set_index, route_set_index]
-                        * (farmer.id in route_set_index)
-                        for intermediary in self.instance.intermediaries
-                        for hist_set_index in range(len(self.active_hist_sets[intermediary.id]))
-                        for route_set_index in self.route_by_farmer_ids_set
-                    )
-                    <= 0
-                )
-        # dual constraint 2: corresponds to intermediary_profit_vars in primal
+        # dual constraint 1 (farmer payments): the cuts' weight on each farmer is at most 1.
+        # The sum runs over every route, with coefficient 0 where the farmer is not on it.
+        for farmer in self.instance.farmers:
+            cut_weight = gp.quicksum(
+                alpha[intermediary.id, hist_set_index, route_key] * (farmer.id in route_key)
+                for intermediary in self.instance.intermediaries
+                for hist_set_index in range(len(hist_sets[intermediary.id]))
+                for route_key in routes
+            )
+            if gamma is not None:
+                model.addConstr(gamma[farmer.id] - 1 + cut_weight <= 0)
+            else:
+                model.addConstr(-1 + cut_weight <= 0)
+
+        # dual constraint 2 (intermediary payments)
         if D is not None:
             for intermediary in self.instance.intermediaries:
                 n_dominates, n_dominated_by = 0, 0
@@ -1017,33 +1028,22 @@ class Optimizer:
                         n_dominates += D[intermediary_id1, intermediary_id2]
                     elif intermediary.id == intermediary_id2:
                         n_dominated_by += D[intermediary_id1, intermediary_id2]
-
                 lhs = -1 + mu[intermediary.id] + n_dominates - n_dominated_by
-
                 if lamb is not None:
                     lhs -= lamb[intermediary.id]
-
-                model.addConstr(
-                    lhs <= 0,
-                    f"domination_constraint_{intermediary.id}",
-                )
+                model.addConstr(lhs <= 0, f"domination_constraint_{intermediary.id}")
         else:
-            if lamb is not None:
-                for intermediary in self.instance.intermediaries:
+            for intermediary in self.instance.intermediaries:
+                if lamb is not None:
                     model.addConstr(-1 + mu[intermediary.id] - lamb[intermediary.id] <= 0)
-            else:
-                for intermediary in self.instance.intermediaries:
+                else:
                     model.addConstr(-1 + mu[intermediary.id] <= 0)
-        # dual constraint 3: corresponds to intermediary_set_prob_vars in primal
+
+        # dual constraint 3 (set probabilities), one per catalogued set valid for the branch
         if lamb is not None:
             model.addConstrs(
                 -self.intermediary_set_to_cost[intermediary_set]
-                + gp.quicksum(
-                    lamb[intermediary_id]
-                    * self.intermediary_id_to_capacity[intermediary_id]
-                    * self.instance.fruit_price_per_ton
-                    for intermediary_id in intermediary_set
-                )
+                + self._unmatched_pay_prize(lamb, intermediary_set)
                 - beta
                 <= 0
                 for intermediary_set in self.intermediary_set_to_cost
@@ -1051,54 +1051,52 @@ class Optimizer:
             )
         else:
             model.addConstrs(
-                -self.intermediary_set_to_cost[intermediary_set] - beta <= 0 
-                for intermediary_set in self.intermediary_set_to_cost 
+                -self.intermediary_set_to_cost[intermediary_set] - beta <= 0
+                for intermediary_set in self.intermediary_set_to_cost
                 if self._is_valid_intermediary_set(branch, intermediary_set)
             )
-        # dual constraint 4: corresponds to eta variable in primal
+
+        # dual constraint 4 (eta): budget used by the cuts is at most eps_t mu_t
         for intermediary in self.instance.intermediaries:
             model.addConstr(
                 -self.epsilons[intermediary.id] * mu[intermediary.id]
                 + gp.quicksum(
-                    alpha[intermediary.id, hist_set_index, route_set_index]
+                    alpha[intermediary.id, hist_set_index, route_key]
                     * sum(
                         farmer.quantity
-                        for farmer in self.route_by_farmer_ids_set[route_set_index].farmers
-                        if farmer.id not in self.active_hist_sets[intermediary.id][hist_set_index]
+                        for farmer in routes[route_key].farmers
+                        if farmer.id not in hist_sets[intermediary.id][hist_set_index]
                     )
-                    for hist_set_index in range(len(self.active_hist_sets[intermediary.id]))
-                    for route_set_index in self.route_by_farmer_ids_set
+                    for hist_set_index in range(len(hist_sets[intermediary.id]))
+                    for route_key in routes
                 )
                 <= 0
             )
-        # dual constraint 5: corresponds to kappa variable in primal
+
+        # dual constraint 5 (kappa): each historical set's cuts carry weight mu_t / n_sets
         for intermediary in self.instance.intermediaries:
-            for hist_set_index in range(len(self.active_hist_sets[intermediary.id])):
+            for hist_set_index in range(len(hist_sets[intermediary.id])):
                 model.addConstr(
-                    -1 / len(self.active_hist_sets[intermediary.id]) * mu[intermediary.id]
+                    -1 / len(hist_sets[intermediary.id]) * mu[intermediary.id]
                     + gp.quicksum(
-                        alpha[intermediary.id, hist_set_index, route_set_index]
-                        for route_set_index in self.route_by_farmer_ids_set
+                        alpha[intermediary.id, hist_set_index, route_key] for route_key in routes
                     )
                     == 0
                 )
-        # optional dual constraints corresponding to optional
-        #   primal structured farmer payments variables
+
+        # dual constraints of the structured-payment variables (fixed payment, per-ton
+        # payment, paved and dirt penalties)
         if gamma is not None:
-            # dual constraint corresponding to fixed_payment variable in primal
             model.addConstr(
                 gp.quicksum(gamma[farmer.id] for farmer in self.instance.farmers) == 0,
                 "gamma_sum_zero",
             )
-            # dual constraint corresponding to payment_per_quantity variable in primal
             model.addConstr(
                 gp.quicksum(
                     -gamma[farmer.id] * farmer.quantity for farmer in self.instance.farmers
                 ) <= 0,
                 "gamma_quantity_zero",
             )
-
-            # dual constraint corresponding to paved_distance_penalty variable in primal
             model.addConstr(
                 gp.quicksum(
                     gamma[farmer.id]
@@ -1109,111 +1107,97 @@ class Optimizer:
                 <= 0,
                 "gamma_dist_zero_1",
             )
-            # dual constraint corresponding to dirt_distance_penalty variable in primal
             model.addConstr(
                 gp.quicksum(
-                    gamma[farmer.id] * (farmer.dirt_to_mill>self.DIRT_THRESHOLD) * farmer.quantity
+                    gamma[farmer.id] * (farmer.dirt_to_mill > self.DIRT_THRESHOLD) * farmer.quantity
                     for farmer in self.instance.farmers
                 )
                 <= 0,
                 "gamma_dist_zero_2",
             )
 
-        # set objective
-        total_fruit_revenue = sum(
-            self.instance.fruit_price_per_ton * farmer.quantity 
-            for farmer in self.instance.farmers
-        )
+        # objective: fruit value + beta + the cuts' constant terms
+        total_fruit_revenue = sum(price * farmer.quantity for farmer in self.instance.farmers)
         fruit_revenue_by_route = {
-            route_set_idx: sum(
-                self.instance.fruit_price_per_ton * farmer.quantity 
-                for farmer in route.farmers
-            )
-            for route_set_idx, route in self.route_by_farmer_ids_set.items()
+            route_key: sum(price * farmer.quantity for farmer in route.farmers)
+            for route_key, route in routes.items()
         }
         stability_cut_constant_terms = gp.quicksum(
-            alpha[intermediary.id, hist_set_index, route_set_index]
+            alpha[intermediary.id, hist_set_index, route_key]
             * (
                 route.cost
                 + self.het_costs[intermediary.id]
-                - fruit_revenue_by_route[route_set_index]
+                - fruit_revenue_by_route[route_key]
             )
             for intermediary in self.instance.intermediaries
-            for hist_set_index in range(len(self.active_hist_sets[intermediary.id]))
-            for route_set_index, route in self.route_by_farmer_ids_set.items()
+            for hist_set_index in range(len(hist_sets[intermediary.id]))
+            for route_key, route in routes.items()
+        )
+        model.setObjective(
+            total_fruit_revenue + beta + stability_cut_constant_terms, gp.GRB.MINIMIZE
+        )
+        model.update()
+        return _DualModel(model=model, beta=beta, lamb=lamb)
+
+    def _unmatched_pay_prize(self, lamb: gp.tupledict, intermediary_set) -> gp.LinExpr:
+        """sum over t in the set of lambda_t K_t p (the set's term in dual constraint 3)."""
+        return gp.quicksum(
+            lamb[intermediary_id]
+            * self.intermediary_id_to_capacity[intermediary_id]
+            * self.instance.fruit_price_per_ton
+            for intermediary_id in intermediary_set
         )
 
-        objective = total_fruit_revenue + beta + stability_cut_constant_terms
-        model.setObjective(objective, gp.GRB.MINIMIZE)
-        model.update()
+    def _dual_column_generation(self, dm: "_DualModel", branch: Branch) -> int:
+        """
+        Price intermediary sets into the dual until none is violated by more than COLUMN_TOL.
+        The pricing problem is the min-cost oracle with prize lambda_t K p per intermediary;
+        each new set joins the catalogue (`intermediary_set_to_cost`).
 
-        # optimize with a subset of columns
-        self._optimize_lp(model, "Initial dual solve")
-
-        # column generation
+        Returns:
+            int: number of sets added.
+        """
         n_added_cols = 0
-        if lamb is not None:
-            while True:
-                if self.interruptible and self.time_limit_reached():
-                    raise SearchTimeLimit("Dual column-generation solve")
-                # prize new intermediary sets
-                intermediary_id_to_prize = {
-                    self.intermediary_ids[i]: (
-                        lamb[self.intermediary_ids[i]].X
-                        * self.intermediary_id_to_capacity[self.intermediary_ids[i]]
-                        * self.instance.fruit_price_per_ton
-                    )
-                    for i in range(self.n_intermediaries)
-                }
+        while True:
+            if self.interruptible and self.time_limit_reached():
+                raise SearchTimeLimit("Dual column-generation solve")
+            intermediary_id_to_prize = {
+                self.intermediary_ids[i]: (
+                    dm.lamb[self.intermediary_ids[i]].X
+                    * self.intermediary_id_to_capacity[self.intermediary_ids[i]]
+                    * self.instance.fruit_price_per_ton
+                )
+                for i in range(self.n_intermediaries)
+            }
+            result = self._get_best_intermediary_set(intermediary_id_to_prize, branch)
+            if result is None:
+                raise RuntimeError(
+                    "Branch became infeasible during dual column generation "
+                    "after passing branch initialization."
+                )
+            best_intermediary_set, best_obj, best_cost = result
+            best_intermediary_set = frozenset(best_intermediary_set)
 
-                # get best intermediary set, objective, and costs given prizes
-                result = self._get_best_intermediary_set(intermediary_id_to_prize, branch)
-                if result is None:
-                    raise RuntimeError(
-                        "Branch became infeasible during dual column generation "
-                        "after passing branch initialization."
-                    )
-                
-                best_intermediary_set, best_obj, best_cost = result
-                best_intermediary_set = frozenset(best_intermediary_set)
+            if best_obj <= dm.beta.X + Optimizer.COLUMN_TOL:
+                return n_added_cols
 
-                # add the most violated intermediary set constraint and re-solve.
-                # stop when the pricing problem finds no intermediary set
-                # whose dual constraint is violated beyond COLUMN_TOL.
-                if best_obj > beta.X + Optimizer.COLUMN_TOL:
-                    constr = (
-                        gp.quicksum(
-                            lamb[intermediary_id]
-                            * self.intermediary_id_to_capacity[intermediary_id]
-                            * self.instance.fruit_price_per_ton
-                            for intermediary_id in best_intermediary_set
-                        )
-                        - beta
-                        - best_cost
-                        <= 0
-                    )
-
-                    if best_intermediary_set in self.intermediary_set_to_cost:
-                        raise RuntimeError(
-                            f"Intermediary set {best_intermediary_set} already exists"
-                        )
-                    
-                    if not self._is_valid_intermediary_set(branch, best_intermediary_set):
-                        raise RuntimeError(
-                            f"Intermediary set {best_intermediary_set}"
-                            f"is not valid for branch {branch}"
-                        )
-
-                    self.intermediary_set_to_cost[best_intermediary_set] = best_cost
-
-                    model.addConstr(constr, f"intermediary_set_constraint_{n_added_cols}")
-                    n_added_cols += 1
-                    self._optimize_lp(model, "Dual column-generation solve")
-
-                else:
-                    break
-
-        return BranchDualResult(objective_value=model.ObjVal, n_added_columns=n_added_cols)
+            if best_intermediary_set in self.intermediary_set_to_cost:
+                raise RuntimeError(f"Intermediary set {best_intermediary_set} already exists")
+            if not self._is_valid_intermediary_set(branch, best_intermediary_set):
+                raise RuntimeError(
+                    f"Intermediary set {best_intermediary_set}"
+                    f"is not valid for branch {branch}"
+                )
+            self.intermediary_set_to_cost[best_intermediary_set] = best_cost
+            dm.model.addConstr(
+                self._unmatched_pay_prize(dm.lamb, best_intermediary_set)
+                - dm.beta
+                - best_cost
+                <= 0,
+                f"intermediary_set_constraint_{n_added_cols}",
+            )
+            n_added_cols += 1
+            self._optimize_lp(dm.model, "Dual column-generation solve")
 
     def exceeds_global_lb(self, value: float, tolerance: float) -> bool:
         return value > self.best_lb + tolerance
@@ -1232,8 +1216,8 @@ class Optimizer:
         Evaluates the right-hand side of stability constraint 8 for `intermediary_id` with
         the farmer payments held fixed: minimize mean(kappa) + eta * epsilon subject to the
         same stability cuts, route oracle, and separation rule the platform solve uses
-        (`_add_stability_cuts_for_route`, `tsp_solver`, and the prizes and `CUT_TOL` of
-        `add_violated_stability_cuts`). By LP duality this is the intermediary's worst-case
+        (`_add_stability_cuts_for_route`, `tsp_solver`, `_deviation_prizes` and the `CUT_TOL`
+        rule of `_separate_stability_cuts`). By LP duality this is the intermediary's worst-case
         expected deviation profit (1) under the Wasserstein ambiguity set, `eta` is the dual
         price of the ambiguity budget, and the duals of the binding cuts give the
         worst-case distribution over deviation routes.
@@ -1270,7 +1254,6 @@ class Optimizer:
         try:
             hist_sets = self.active_hist_sets[intermediary_id]
             n_sets = len(hist_sets)
-            price = self.instance.fruit_price_per_ton
 
             with gp.Env(params={"OutputFlag": 0}) as env, gp.Model(env=env) as model:
                 model.setParam("Threads", self.params.threads)
@@ -1320,13 +1303,7 @@ class Optimizer:
                 def separate(
                     eta_value: float, hist_set: frozenset[str]
                 ) -> list[tuple[Route, float]]:
-                    # the prizes of add_violated_stability_cuts
-                    prizes = {
-                        farmer.id: farmer.quantity * price
-                        - farmer_payments[farmer.id]
-                        - eta_value * (farmer.quantity if farmer.id not in hist_set else 0.0)
-                        for farmer in self.instance.farmers
-                    }
+                    prizes = self._deviation_prizes(farmer_payments, eta_value, hist_set)
                     routes, objs = self.tsp_solver.solve(prizes)
                     return list(zip(routes, objs, strict=True))
 
@@ -1927,10 +1904,10 @@ class Optimizer:
     def _print_solver_options(self) -> None:
         self.output.section("Solver Options")
 
-        for field in fields(self.options):
-            value = getattr(self.options, field.name)
+        for option in fields(self.options):
+            value = getattr(self.options, option.name)
 
-            label = field.name.replace("_", " ").title()
+            label = option.name.replace("_", " ").title()
             self.output.metric(label, value)
 
         self.output.subsection("epsilons")
