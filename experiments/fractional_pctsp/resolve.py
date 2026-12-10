@@ -33,7 +33,7 @@ REPO = HERE.parents[1]
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(REPO / "experiments" / "case_study"))
 import run_case_study as cs  # noqa: E402
-import build_instances  # noqa: E402
+import case_costs  # noqa: E402
 from fractional_dp import TreeDP  # noqa: E402
 from pctsp_mip import TreePCTSP  # noqa: E402
 from stable_platform_matchings import Optimizer  # noqa: E402
@@ -190,9 +190,9 @@ def main():
             path = paths[idx]
             instance, prov = cs.load_instance(path, road_graph)
             n = {t: float(q) for t, q in status_quo_quantities_for_method(instance, cs.HIST_SET_METHOD).items()}
-            sigma = build_instances.fixed_costs(instance, prov)
+            sigma = case_costs.fixed_costs(instance, prov)
             F = instance.truck_fixed_cost
-            seed = int(np.random.SeedSequence([build_instances.MASTER_SEED, 1, idx])
+            seed = int(np.random.SeedSequence([case_costs.MASTER_SEED, 1, idx])
                        .generate_state(1, dtype=np.uint32)[0])
             t0 = time.perf_counter()
             opt = FractionalOptimizer(instance, params=OptimizerParams(

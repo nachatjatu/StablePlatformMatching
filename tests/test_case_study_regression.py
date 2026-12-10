@@ -80,7 +80,7 @@ def saved_runs(name: str) -> tuple[dict, dict]:
 
 def resolve(runner, road_graph, name: str) -> tuple[dict, dict]:
     """Re-solve the sampled scenarios of one instance; returns (saved runs, new runs)."""
-    import build_instances  # noqa: PLC0415  (from RUNNER_DIR)
+    import case_costs  # noqa: PLC0415  (from RUNNER_DIR)
 
     from stable_platform_matchings.domain.hist_sets import status_quo_quantities_for_method
     from stable_platform_matchings.optimization.optimizer import Optimizer
@@ -91,7 +91,7 @@ def resolve(runner, road_graph, name: str) -> tuple[dict, dict]:
     instance, prov = runner.load_instance(INSTANCE_DIR / f"{name}.yaml", road_graph)
     n = {t: float(q) for t, q in
          status_quo_quantities_for_method(instance, runner.HIST_SET_METHOD).items()}
-    sigma = build_instances.fixed_costs(instance, prov)
+    sigma = case_costs.fixed_costs(instance, prov)
     assert n == saved["instance"]["n"] and sigma == saved["instance"]["sigma"]
     seed = saved["instance"]["seed"]
     fruit_value = saved["instance"]["fruit_value"]
