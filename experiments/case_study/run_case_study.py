@@ -28,6 +28,11 @@ y*, and the best assignment of y*'s VRP routes to y*'s intermediaries (max farme
 separately max tons kept). The reference solution's tons per intermediary and each farmer's
 assigned intermediary come from the farmer-maximizing assignment.
 
+Instance sets. The permuted family (data/case_study_instances*, c{cc}_d{dd}.yaml, 714 files,
+build_instances.py) or the v1.3 daily instances (data/case_study_instances_v13, YYYY-MM-DD.yaml,
+InstancePipeline protocol v1.3: one observed day per file, one farmer per pickup, no noise). A v1.3
+directory holds MANIFEST.json with the file count and checksums, which the runner checks.
+
 Usage (repo root):  python experiments/case_study/run_case_study.py INSTANCE_INDEX
                     python experiments/case_study/run_case_study.py --describe c00_d01 [...]
                     python experiments/case_study/run_case_study.py INSTANCE_INDEX \
@@ -84,7 +89,6 @@ HIST_SET_METHOD = "instance_farmers"  # n_t = tons of t's own farmers in the ins
 VRP_MODE = "exact"
 VRP_MIP_GAP = 1e-4
 VRP_TIME_LIMIT_SECONDS = 1800  # never binding in exp_17 (59,760 solves, all proven optimal)
-BNB_GAP = 0.0  # B&B early-stop gap: 0 = run until no open node is left (proven optimal)
 BISECTION_TOL = 1e-10
 EPS_SNAP_TOL = 1e-9  # bisection residue on eps_t that belong at 0 (else eta is nearly free)
 
@@ -120,6 +124,28 @@ def spread_costs(sigma: dict[str, float], kappa_cost: float) -> dict[str, float]
     if bad:
         raise ValueError(f"nonpositive fixed cost at kappa_cost={kappa_cost}: {bad}")
     return out
+
+
+def instance_paths(directory: Path) -> list[Path]:
+    """The instance files in sorted order: 714 permuted-family files, or a v1.3 set checked
+    against its MANIFEST.json (count and SHA-256 of every file)."""
+    manifest = directory / "MANIFEST.json"
+    if manifest.is_file():
+        import hashlib
+        spec = json.loads(manifest.read_text())
+        paths = sorted(directory.glob("*.yaml"))
+        names = [p.name for p in paths]
+        if names != sorted(spec["files"]):
+            raise SystemExit(f"{directory}: files differ from MANIFEST.json "
+                             f"({len(names)} found, {len(spec['files'])} listed)")
+        for p in paths:
+            if hashlib.sha256(p.read_bytes()).hexdigest() != spec["files"][p.name]:
+                raise SystemExit(f"{p} does not match its checksum in MANIFEST.json")
+        return paths
+    paths = sorted(directory.glob("c*_d*.yaml"))
+    if len(paths) != 714:
+        raise SystemExit(f"expected 714 instances in {directory}, found {len(paths)}")
+    return paths
 
 
 def load_instance(path: Path, road_graph: RoadGraph | None) -> tuple[Instance, dict]:
@@ -158,7 +184,6 @@ def options(strategy: str, seed: int) -> SolverOptions:
         strategy=strategy,
         structured_farmer_payments=False,
         dominance_constraints=False,
-        early_stop_threshold=BNB_GAP,
         hist_set_method=HIST_SET_METHOD,
         pay_unmatched=False,
         seed=seed,
@@ -423,15 +448,13 @@ def main() -> None:
         describe(args.describe)
         return
 
-    paths = sorted(INSTANCE_DIR.glob("c*_d*.yaml"))
-    if len(paths) != 714:
-        raise SystemExit(f"expected 714 instances in {INSTANCE_DIR}, found {len(paths)}")
-    path = paths[args.index]
+    path = instance_paths(INSTANCE_DIR)[args.index]
     name = path.stem
     with GRAPH_PATH.open("rb") as file:
         road_graph = RoadGraph(pickle.load(file))
     instance, prov = load_instance(path, road_graph)
-    if prov["generator_version"] != build_instances.GENERATOR_VERSION:
+    v13 = prov.get("protocol") == "v1.3"
+    if not v13 and prov["generator_version"] != build_instances.GENERATOR_VERSION:
         raise SystemExit(f"{name} is generator version {prov['generator_version']}, "
                          f"code is {build_instances.GENERATOR_VERSION}")
 
@@ -487,17 +510,21 @@ def main() -> None:
         constants={
             "eps_bars": EPS_BARS, "kappa_devs": KAPPA_DEVS, "kappa_costs": KAPPA_COSTS,
             "hist_set_method": HIST_SET_METHOD, "vrp_mode": VRP_MODE, "vrp_mip_gap": VRP_MIP_GAP,
-            "vrp_time_limit_seconds": VRP_TIME_LIMIT_SECONDS, "bnb_gap": BNB_GAP,
+            "vrp_time_limit_seconds": VRP_TIME_LIMIT_SECONDS,
             "bisection_tol": BISECTION_TOL, "eps_snap_tol": EPS_SNAP_TOL,
-            "generator_version": build_instances.GENERATOR_VERSION,
+            "generator_version": None if v13 else build_instances.GENERATOR_VERSION,
+            "protocol": prov.get("protocol"),
             "fixed_cost_rule": prov["rules"]["fixed_cost"],
             "instance_dir": str(INSTANCE_DIR),
             "tree_terminals": TREE_TERMINALS,
             "variant": prov.get("variant"),
         },
         instance={
-            "name": name, "index": args.index, "cycle": prov["cycle"], "day": prov["day"],
-            "source_day": prov["source_day"], "seed": seed,
+            # v1.3: an observed day, no cycle; its date stands for the day and every source day
+            "name": name, "index": args.index, "cycle": None if v13 else prov["cycle"],
+            "day": prov["date"] if v13 else prov["day"],
+            "source_day": {t.id: prov["date"] for t in instance.intermediaries} if v13 else prov["source_day"],
+            "seed": seed,
             # collections capped at one truck (cap_collections.py); None if nothing was capped
             "collection_cap": (prov.get("collection_cap") or {}).get("capped"),
             "price_per_ton": instance.fruit_price_per_ton, "fruit_value": fruit_value,

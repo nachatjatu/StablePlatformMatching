@@ -72,10 +72,8 @@ def setup():
 def options(strategy: str, **switches):
     from stable_platform_matchings.optimization.options import SolverOptions
 
-    # early_stop_threshold=0: the exact strategies run to proven optimality (the default,
-    # inf, stops branch-and-bound at the root)
     return SolverOptions(strategy=strategy, seed=7, hist_set_method="instance_farmers",
-                         early_stop_threshold=0.0, stabilize_final_solution=True, **switches)
+                         stabilize_final_solution=True, **switches)
 
 
 def primal_dual_fixed_point(optimizer, branch, max_rounds: int = 50) -> tuple[float, float]:

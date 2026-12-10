@@ -35,16 +35,15 @@ RESULTS_DIR = "exp_2_base_exact"
 VRP_MODE = "exact"
 VRP_TIME_LIMIT_SECONDS = 1800
 VRP_MIP_GAP = 1e-4  # matches exp_2
-EARLY_STOP_THRESHOLD = 1e-4  # matches exp_2
 EPSILONS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
 HET_COST_PER_DIST = 4.0  # exp_2's het cost mean: 4 * dist_to_mill (+ zero-mean noise there)
 
 # exp_2's no-pay solves only (the base averages are drawn for no pay unmatched only):
-# (summary key, structured_farmer_payments, dominance_constraints, pay_unmatched, early_stop)
+# (summary key, structured_farmer_payments, dominance_constraints, pay_unmatched)
 SOLVES = [
-    ("summary_vanilla_no_pay", False, False, False, EARLY_STOP_THRESHOLD),
-    ("summary_structured_no_pay", True, False, False, EARLY_STOP_THRESHOLD),
-    ("summary_dominance_no_pay", False, True, False, EARLY_STOP_THRESHOLD),
+    ("summary_vanilla_no_pay", False, False, False),
+    ("summary_structured_no_pay", True, False, False),
+    ("summary_dominance_no_pay", False, True, False),
 ]
 
 
@@ -126,13 +125,12 @@ def main() -> None:
             "base_instance": True,
         },
     }
-    for key, structured, dominance, pay_unmatched, early_stop in SOLVES:
+    for key, structured, dominance, pay_unmatched in SOLVES:
         print(f"Solving {key}...")
         options = SolverOptions(
             strategy="paper_bnb",
             structured_farmer_payments=structured,
             dominance_constraints=dominance,
-            early_stop_threshold=float(early_stop),
             hist_set_method="instance_farmers",
             pay_unmatched=pay_unmatched,
             seed=optimizer_seed,
@@ -159,7 +157,6 @@ def main() -> None:
                 "vrp_mode": VRP_MODE,
                 "vrp_time_limit_seconds": VRP_TIME_LIMIT_SECONDS,
                 "vrp_mip_gap": VRP_MIP_GAP,
-                "early_stop_threshold": EARLY_STOP_THRESHOLD,
             },
         },
     )

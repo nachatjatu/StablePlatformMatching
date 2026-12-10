@@ -40,7 +40,7 @@ def solver_tol(V: float) -> float:
 
 def main() -> None:
     root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("results/case_study")
-    files = sorted(root.glob("c*_d*.json.gz"))
+    files = sorted(root.glob("*.json.gz"))  # c{cc}_d{dd} (permuted family) or YYYY-MM-DD (v1.3)
     violations: dict[str, list[str]] = defaultdict(list)
     times, npm_times, setup, n_runs = [], [], [], 0
     counts = Counter()
@@ -113,8 +113,8 @@ def main() -> None:
             # C6
             if r["vrp_mode"] != "exact" or not r["vrp_all_proven_optimal"]:
                 violations["C6"].append(f"{key}: oracle not exact")
-            # with BNB_GAP = 0, "early_stop" fires only when the bounds meet (gap exactly 0),
-            # which is proven optimality reached before the queue is empty
+            # runs made before the B&B gap test was removed label a search that ended with the
+            # bounds equal (gap exactly 0) "early_stop"; that is proven optimality too
             if not (r["status"] == "optimal" or (r["status"] == "early_stop" and r["rel_gap"] == 0.0)):
                 violations["C6"].append(f"{key}: B&B status {r['status']}")
             if r["npm"]["status"] != "complete":

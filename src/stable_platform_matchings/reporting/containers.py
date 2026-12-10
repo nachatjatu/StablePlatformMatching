@@ -226,7 +226,7 @@ class InstanceSummary:
     # LP solves that needed a fallback method after the default solve returned no solution
     lp_fallbacks: list = field(default_factory=list)
 
-    # how the search ended: "optimal" (proven), "early_stop" (gap below threshold),
+    # how the search ended: "optimal" (proven),
     # "time_limit" (SolverOptions.time_limit_seconds reached), "complete" (heuristic finished)
     termination: str | None = None
     # wall-clock and process CPU seconds of the search alone (excludes final stabilization)

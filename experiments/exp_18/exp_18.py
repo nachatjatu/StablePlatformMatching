@@ -70,9 +70,6 @@ VRP_MODE = "approximate"
 VRP_TIME_LIMIT_SECONDS = 3600
 VRP_MIP_GAP = 1e-4
 METHOD_TIME_LIMIT_SECONDS = 6 * 3600
-# 0 = run B&B to proven optimality. A relative threshold (exp_1 uses 1e-4) divides by the profit,
-# which the shared routing cost shifts, so B&B time would depend on VRP quality; pruning is absolute.
-EARLY_STOP_THRESHOLD = 0.0
 # dual simplex for every pricing LP: Gurobi's default may race LP algorithms across threads, and
 # the winner (hence the optimal vertex, B&B path and runtime) can depend on machine load
 LP_METHOD = 1
@@ -218,7 +215,6 @@ def main() -> None:
                 "vrp_time_limit_seconds": VRP_TIME_LIMIT_SECONDS,
                 "vrp_mip_gap": VRP_MIP_GAP,
                 "method_time_limit_seconds": METHOD_TIME_LIMIT_SECONDS,
-                "early_stop_threshold": EARLY_STOP_THRESHOLD,
                 "lp_method": LP_METHOD,
                 "solver_threads": SOLVER_THREADS,
                 "methods": METHODS,
@@ -249,7 +245,6 @@ def main() -> None:
             strategy=method,
             structured_farmer_payments=False,
             dominance_constraints=False,
-            early_stop_threshold=EARLY_STOP_THRESHOLD,
             hist_set_method=HIST_SET_METHOD,
             pay_unmatched=False,
             seed=optimizer_seed,

@@ -41,7 +41,6 @@ N_RUNS = exp_1.N_RUNS  # exp_1_exact runs 0-9 of job j
 VRP_MODE = "exact"
 VRP_TIME_LIMIT_SECONDS = exp_1.VRP_TIME_LIMIT_SECONDS
 VRP_MIP_GAP = exp_1.VRP_MIP_GAP
-EARLY_STOP_THRESHOLD = 0.0  # proven optimality for every method
 METHOD_TIME_LIMIT_SECONDS = 3600
 LP_METHOD = 1  # dual simplex: repeatable LPs (see exp_18)
 SOLVER_THREADS = 4
@@ -106,7 +105,6 @@ def main() -> None:
                 "vrp_mode": VRP_MODE,
                 "vrp_time_limit_seconds": VRP_TIME_LIMIT_SECONDS,
                 "vrp_mip_gap": VRP_MIP_GAP,
-                "early_stop_threshold": EARLY_STOP_THRESHOLD,
                 "method_time_limit_seconds": METHOD_TIME_LIMIT_SECONDS,
                 "lp_method": LP_METHOD,
                 "solver_threads": SOLVER_THREADS,
@@ -162,7 +160,6 @@ def main() -> None:
                 strategy=method,
                 structured_farmer_payments=False,
                 dominance_constraints=False,
-                early_stop_threshold=EARLY_STOP_THRESHOLD,
                 hist_set_method="instance_farmers",
                 pay_unmatched=False,
                 seed=optimizer_seed,

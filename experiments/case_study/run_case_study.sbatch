@@ -22,6 +22,14 @@
 # Main run (12 intermediaries, capped, farmer-only tree):
 #   sbatch --array=0-713%20 experiments/case_study/run_case_study.sbatch \
 #          --instances data/case_study_instances_12_cap --results results/case_study_12_cap_farmtree
+# Protocol v1.3 daily instances (InstancePipeline; 125 observed days, one farmer per pickup;
+# index j = j-th file in sorted order, 0 = 2020-05-02 .. 124 = 2021-04-29; MANIFEST.json is checked):
+#   smoke test (smallest day, slowest setup):
+#   sbatch --array=91,26 experiments/case_study/run_case_study.sbatch \
+#          --instances data/case_study_instances_v13 --results results/case_study_v13
+#   main run:
+#   sbatch --array=0-124%25 experiments/case_study/run_case_study.sbatch \
+#          --instances data/case_study_instances_v13 --results results/case_study_v13
 
 # Licence setup only (Sherlock's token server). The solver is gurobipy 12.0.3 from the venv
 # (requirements.txt); every result file records gurobi_library_version = 12.0.3.
