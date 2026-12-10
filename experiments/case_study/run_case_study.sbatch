@@ -27,6 +27,8 @@
 #   smoke test (smallest day, slowest setup):
 #   sbatch --array=91,26 experiments/case_study/run_case_study.sbatch \
 #          --instances data/case_study_instances_v13 --results results/case_study_v13
+#   instance set: 18.2 min/t, 3,742 farmers, 5,578.2 t; check on the cluster with
+#   sha256sum data/case_study_instances_v13/MANIFEST.json | cut -c1-16   -> 63f002fb53f53f54
 #   main run:
 #   sbatch --array=0-124%25 experiments/case_study/run_case_study.sbatch \
 #          --instances data/case_study_instances_v13 --results results/case_study_v13
