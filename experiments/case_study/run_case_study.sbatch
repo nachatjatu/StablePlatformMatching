@@ -14,7 +14,7 @@
 #   batch 3 / 4 / 5:               294-433, 434-573, 574-713
 #   smoke test (3 instances):      sbatch --array=0,3,140 experiments/case_study/run_case_study.sbatch
 # Arguments after the script name are passed to run_case_study.py, e.g. the 12-intermediary variant
-# (instances from experiments/case_study/drop_inactive.py), throttled to 20 tasks at a time:
+# (instances from experiments/case_study/permuted/drop_inactive.py), throttled to 20 tasks at a time:
 #   sbatch --array=0-713%20 experiments/case_study/run_case_study.sbatch \
 #          --instances data/case_study_instances_12 --results results/case_study_12
 # The routing tree spans the mill and farmers only (--tree farmers, the default). Runs up to

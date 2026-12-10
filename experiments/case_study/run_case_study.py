@@ -10,7 +10,7 @@ Scenario (eps_bar, kappa_dev, kappa_cost), Section 5:
             (a = eps_bar when no eps_t is at 0, else bisection on [eps_bar - max b, eps_bar - min b]
             to 1e-10); no upper truncation
     sigma_t(kappa_cost) = sigma_bar + kappa_cost (sigma_t - sigma_bar); a run stops (raises) if a
-            cost is <= 0. sigma_t = truck fixed cost + 2 * road travel cost + nu_t (build_instances)
+            cost is <= 0. sigma_t = truck fixed cost + 2 * road travel cost + nu_t (case_costs)
     rho_t   n_t + min(eps_t, sum_f q_f - n_t)
 
 Each scenario is solved three times on one Optimizer (the exact VRPs, one per fleet size, are solved once,
@@ -29,7 +29,7 @@ separately max tons kept). The reference solution's tons per intermediary and ea
 assigned intermediary come from the farmer-maximizing assignment.
 
 Instance sets. The permuted family (data/case_study_instances*, c{cc}_d{dd}.yaml, 714 files,
-build_instances.py) or the v1.3 daily instances (data/case_study_instances_v13, YYYY-MM-DD.yaml,
+permuted/build_instances.py) or the v1.3 daily instances (data/case_study_instances_v13, YYYY-MM-DD.yaml,
 InstancePipeline protocol v1.3: one observed day per file, one farmer per pickup, no noise). A v1.3
 directory holds MANIFEST.json with the file count and checksums, which the runner checks.
 
@@ -66,7 +66,7 @@ from stable_platform_matchings.graphs.road_graphs import RoadGraph
 from stable_platform_matchings.optimization.options import OptimizerParams, SolverOptions
 import stable_platform_matchings.experiments.utils as utils
 
-import build_instances  # same folder: fixed_costs, GENERATOR_VERSION
+import case_costs  # same folder: fixed_costs, MASTER_SEED
 
 EXPERIMENT = "case_study"
 SCHEMA_VERSION = 2  # 2: adds npm_capped
@@ -163,7 +163,7 @@ def describe(names: list[str]) -> None:
     for name in names:
         instance, prov = load_instance(INSTANCE_DIR / f"{name}.yaml", None)
         n = {t: float(q) for t, q in status_quo_quantities_for_method(instance, HIST_SET_METHOD).items()}
-        sigma = build_instances.fixed_costs(instance, prov)
+        sigma = case_costs.fixed_costs(instance, prov)
         print(f"\n{name}: {len(instance.farmers)} farmers, {sum(n.values()):.1f} t; "
               f"sigma_bar {np.mean(list(sigma.values())):,.0f} Rp")
         header = "".join(f" | eps {e:g} dev {d:g} cost {c:g}".ljust(36) for e, d, c in shown)
@@ -454,14 +454,18 @@ def main() -> None:
         road_graph = RoadGraph(pickle.load(file))
     instance, prov = load_instance(path, road_graph)
     v13 = prov.get("protocol") == "v1.3"
-    if not v13 and prov["generator_version"] != build_instances.GENERATOR_VERSION:
-        raise SystemExit(f"{name} is generator version {prov['generator_version']}, "
-                         f"code is {build_instances.GENERATOR_VERSION}")
+    generator_version = None
+    if not v13:  # permuted family: the instances must match the generator's version
+        sys.path.insert(0, str(Path(__file__).resolve().parent / "permuted"))
+        from build_instances import GENERATOR_VERSION as generator_version  # noqa: PLC0415
+        if prov["generator_version"] != generator_version:
+            raise SystemExit(f"{name} is generator version {prov['generator_version']}, "
+                             f"code is {generator_version}")
 
     n = {t: float(q) for t, q in status_quo_quantities_for_method(instance, HIST_SET_METHOD).items()}
-    sigma = build_instances.fixed_costs(instance, prov)
+    sigma = case_costs.fixed_costs(instance, prov)
     fruit_value = instance.fruit_price_per_ton * sum(f.quantity for f in instance.farmers)
-    seed = int(np.random.SeedSequence([build_instances.MASTER_SEED, 1, args.index])
+    seed = int(np.random.SeedSequence([case_costs.MASTER_SEED, 1, args.index])
                .generate_state(1, dtype=np.uint32)[0])
 
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -485,7 +489,7 @@ def main() -> None:
     done_keys = {tuple(r["scenario"].values()) for r in done}
 
     # Fixed-cost accounting. sigma_t is t's TOTAL fixed cost and already includes the truck fixed
-    # cost F = instance.truck_fixed_cost (build_instances.fixed_costs). The library splits it in
+    # cost F = instance.truck_fixed_cost (case_costs.fixed_costs). The library splits it in
     # two: every route's cost starts at F (Route.calculate_route_tree_cost, and the VRP objective
     # adds F per truck used), and het_costs holds only the part on top of F. So we pass
     # het_t = sigma_t - F; passing sigma_t would charge F twice. Every cost the library forms is
@@ -512,7 +516,7 @@ def main() -> None:
             "hist_set_method": HIST_SET_METHOD, "vrp_mode": VRP_MODE, "vrp_mip_gap": VRP_MIP_GAP,
             "vrp_time_limit_seconds": VRP_TIME_LIMIT_SECONDS,
             "bisection_tol": BISECTION_TOL, "eps_snap_tol": EPS_SNAP_TOL,
-            "generator_version": None if v13 else build_instances.GENERATOR_VERSION,
+            "generator_version": generator_version,
             "protocol": prov.get("protocol"),
             "fixed_cost_rule": prov["rules"]["fixed_cost"],
             "instance_dir": str(INSTANCE_DIR),
@@ -525,7 +529,7 @@ def main() -> None:
             "day": prov["date"] if v13 else prov["day"],
             "source_day": {t.id: prov["date"] for t in instance.intermediaries} if v13 else prov["source_day"],
             "seed": seed,
-            # collections capped at one truck (cap_collections.py); None if nothing was capped
+            # collections capped at one truck (permuted/cap_collections.py); None if nothing was capped
             "collection_cap": (prov.get("collection_cap") or {}).get("capped"),
             "price_per_ton": instance.fruit_price_per_ton, "fruit_value": fruit_value,
             "n_farmers": len(instance.farmers), "tons": sum(f.quantity for f in instance.farmers),

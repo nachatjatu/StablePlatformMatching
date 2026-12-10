@@ -54,7 +54,7 @@ def _init():
 def solve_pair(task):
     path, si = task
     import run_case_study as cs
-    import build_instances
+    import case_costs
     from resolve import FractionalOptimizer
     from stable_platform_matchings.domain.hist_sets import status_quo_quantities_for_method
     from stable_platform_matchings.optimization.options import OptimizerParams
@@ -67,7 +67,7 @@ def solve_pair(task):
         n = {t: float(q) for t, q in status_quo_quantities_for_method(instance, cs.HIST_SET_METHOD).items()}
         row.update(n_farmers=len(instance.farmers), n_trucks=len(instance.intermediaries),
                    tons=round(sum(n.values()), 1))
-        sigma = build_instances.fixed_costs(instance, prov)
+        sigma = case_costs.fixed_costs(instance, prov)
         F = instance.truck_fixed_cost
         eps, _, _ = cs.ambiguity_levels(n, eps_bar, kappa_dev)
         sig = cs.spread_costs(sigma, kappa_cost)
