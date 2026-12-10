@@ -24,7 +24,7 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 GRAPH_PATH = REPO_ROOT / "data" / "graph_0-14960_00_new.pickle"
-INSTANCES_PATH = REPO_ROOT / "data" / "anon_14_day_instances"
+INSTANCES_PATH = REPO_ROOT / "data" / "case_study_instances_v13"
 
 pytestmark = pytest.mark.skipif(
     not GRAPH_PATH.is_file() or not INSTANCES_PATH.is_dir(),
@@ -103,6 +103,6 @@ def test_tree_independent_of_hash_seed():
         )
         fingerprints.append(json.loads(result.stdout.strip().splitlines()[-1]))
 
-    assert len(fingerprints[0]) == 14
+    assert len(fingerprints[0]) == len(list(INSTANCES_PATH.glob("*.yaml")))  # 125 v1.3 days
     for other in fingerprints[1:]:
         assert other == fingerprints[0]

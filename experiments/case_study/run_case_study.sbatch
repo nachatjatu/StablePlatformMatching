@@ -6,22 +6,11 @@
 #SBATCH --output=logs/case_study/out/%x_%A_%a.out
 #SBATCH --error=logs/case_study/err/%x_%A_%a.err
 
-# One array task per instance (index into the sorted files of data/case_study_instances); it
-# solves all 144 scenarios, saving after each, so resubmitting a task resumes where it stopped.
-# Give the range at submission:
-#   batch 1 (pilot, cycles 0-10):  sbatch --array=0-153%40   experiments/case_study/run_case_study.sbatch
-#   batch 2 (cycles 11-20):        sbatch --array=154-293%40 experiments/case_study/run_case_study.sbatch
-#   batch 3 / 4 / 5:               294-433, 434-573, 574-713
-#   smoke test (3 instances):      sbatch --array=0,3,140 experiments/case_study/run_case_study.sbatch
-# Arguments after the script name are passed to run_case_study.py, e.g. the 12-intermediary variant
-# (instances from experiments/case_study/permuted/drop_inactive.py), throttled to 20 tasks at a time:
-#   sbatch --array=0-713%20 experiments/case_study/run_case_study.sbatch \
-#          --instances data/case_study_instances_12 --results results/case_study_12
-# The routing tree spans the mill and farmers only (--tree farmers, the default). Runs up to
-# results/case_study_12_cap spanned the intermediary bases too; add --tree all to reproduce them.
-# Main run (12 intermediaries, capped, farmer-only tree):
-#   sbatch --array=0-713%20 experiments/case_study/run_case_study.sbatch \
-#          --instances data/case_study_instances_12_cap --results results/case_study_12_cap_farmtree
+# One array task per instance (index into the sorted files of --instances); it solves all 144
+# scenarios, saving after each, so resubmitting a task resumes where it stopped. Arguments after
+# the script name are passed to run_case_study.py. Earlier instance families (the 714 permuted
+# instances and their 12-intermediary and capped variants) and their commands are under the git
+# tag pre-cleanup-2026-12.
 # Protocol v1.3 daily instances (InstancePipeline; 125 observed days, one farmer per pickup;
 # index j = j-th file in sorted order, 0 = 2020-05-02 .. 124 = 2021-04-29; MANIFEST.json is checked):
 #   smoke test (smallest day, slowest setup):

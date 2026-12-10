@@ -1,6 +1,6 @@
 """
 Regression test: re-solve a sample of the main case-study scenarios and compare with the saved
-results in results/case_study_12_cap_farmtree (the run behind the paper's case-study numbers).
+results in results/case_study_v13 (the v1.3 main run on Sherlock, 18.2 min/t instances).
 
 The scenarios are set up exactly as experiments/case_study/run_case_study.py does (its own
 functions are imported: ambiguity levels, cost spreads, het costs, solver options), on three
@@ -17,8 +17,7 @@ Farmer payments are not compared: they are not unique and vary with LP threading
 solver-nondeterminism note). Money is compared with an absolute tolerance of 1e-7 of the
 scenario's fruit value V, except the welfare extremes (1e-5 V): they are optimized over
 solutions within the re-optimization slack of Pi* (Tolerances.primary_objective), and move by
-up to ~2000x a change in that slack (the saved run used 1 Rp, now 1e-8 V; the extremes then
-differ by up to 2e-6 V).
+up to ~2000x a change in that slack, so they are sensitive to LP threading and platform.
 
 Needs data/ and results/ (skipped otherwise). Slow (a few minutes): run with
     python3 -m pytest tests/test_case_study_regression.py -m slow -q
@@ -36,11 +35,11 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RUNNER_DIR = REPO_ROOT / "experiments" / "case_study"
-INSTANCE_DIR = REPO_ROOT / "data" / "case_study_instances_12_cap"
-RESULTS_DIR = REPO_ROOT / "results" / "case_study_12_cap_farmtree"
+INSTANCE_DIR = REPO_ROOT / "data" / "case_study_instances_v13"
+RESULTS_DIR = REPO_ROOT / "results" / "case_study_v13"
 GRAPH_PATH = REPO_ROOT / "data" / "graph_0-14960_00_new.pickle"
 
-INSTANCES = ["c11_d07", "c31_d07", "c05_d11"]  # 14 / 22 / 18 farmers; c05_d11 has no inefficiency
+INSTANCES = ["2021-01-01", "2020-06-26", "2020-10-09"]  # 0 / 4 / 7 of the 16 sampled scenarios inefficient
 EPS_BARS = [1.0, 3.0, 5.0, 8.0]
 KAPPA_DEVS = [0.5, 2.0]
 KAPPA_COSTS = [1.0, 2.0]
@@ -50,7 +49,7 @@ WELFARE_TOL = 1e-5  # share of V, for the welfare extremes
 pytestmark = [
     pytest.mark.slow,
     pytest.mark.skipif(not (INSTANCE_DIR.is_dir() and RESULTS_DIR.is_dir() and GRAPH_PATH.is_file()),
-                       reason="needs data/case_study_instances_12_cap, results/case_study_12_cap_farmtree "
+                       reason="needs data/case_study_instances_v13, results/case_study_v13 "
                               "and the road graph"),
 ]
 

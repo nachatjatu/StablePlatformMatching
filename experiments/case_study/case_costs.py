@@ -9,8 +9,9 @@ road graph (paved Instance.TRUCK_COST_PER_M per metre, dirt that times RoadGraph
 2 * travel_t is a round trip; nu_t is the stored noise (0 on the v1.3 observed days). Instance
 files store travel_t and nu_t in their provenance; sigma_t is computed at load time.
 
-Used by run_case_study.py, ../fractional_pctsp, tests/test_case_study_regression.py, the
-permuted-family generator (permuted/build_instances.py) and InstancePipeline's solver export.
+Used by run_case_study.py, ../fractional_pctsp, tests/test_case_study_regression.py and
+InstancePipeline's solver export (the permuted-family generator that also used it is under the
+git tag pre-cleanup-2026-12).
 """
 
 from __future__ import annotations

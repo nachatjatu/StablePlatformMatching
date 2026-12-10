@@ -26,8 +26,8 @@ from stable_platform_matchings.graphs.road_graphs import RoadGraph
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 GRAPH_PATH = REPO_ROOT / "data" / "graph_0-14960_00_new.pickle"
-CASE_STUDY = REPO_ROOT / "data" / "case_study_instances_12_cap"
-NAMES = ["c00_d01", "c03_d07", "c09_d14"]  # observed day, a permuted day, the largest instance
+CASE_STUDY = REPO_ROOT / "data" / "case_study_instances_v13"
+NAMES = ["2021-01-01", "2020-12-31", "2020-09-08"]  # smallest (10 farmers), median (29), largest (55)
 
 pytestmark = pytest.mark.skipif(
     not GRAPH_PATH.is_file() or not all((CASE_STUDY / f"{n}.yaml").is_file() for n in NAMES),
