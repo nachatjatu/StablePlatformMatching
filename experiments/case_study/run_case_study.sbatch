@@ -11,15 +11,15 @@
 # the script name are passed to run_case_study.py. Earlier instance families (the 714 permuted
 # instances and their 12-intermediary and capped variants) and their commands are under the git
 # tag pre-cleanup-2026-12.
-# Protocol v1.3 daily instances (InstancePipeline; 125 observed days, one farmer per pickup;
-# index j = j-th file in sorted order, 0 = 2020-05-02 .. 124 = 2021-04-29; MANIFEST.json is checked):
+# Protocol v1.3 daily instances (InstancePipeline; 124 observed days, one farmer per pickup;
+# index j = j-th file in sorted order, 0 = 2020-05-02 .. 123 = 2021-04-29; MANIFEST.json is checked):
 #   smoke test (smallest day, slowest setup):
 #   sbatch --array=91,26 experiments/case_study/run_case_study.sbatch \
 #          --instances data/case_study_instances_v13 --results results/case_study_v13
 #   instance set: 18.2 min/t, 3,742 farmers, 5,578.2 t; check on the cluster with
-#   sha256sum data/case_study_instances_v13/MANIFEST.json | cut -c1-16   -> 63f002fb53f53f54
+#   sha256sum data/case_study_instances_v13/MANIFEST.json | cut -c1-16   -> 62b75c700803ce0e  (124 days; 63f002fb53f53f54 = the 125-day set of the 4d784e3 runs)
 #   main run:
-#   sbatch --array=0-124%25 experiments/case_study/run_case_study.sbatch \
+#   sbatch --array=0-123%25 experiments/case_study/run_case_study.sbatch \
 #          --instances data/case_study_instances_v13 --results results/case_study_v13
 
 # Licence setup only (Sherlock's token server). The solver is gurobipy 12.0.3 from the venv

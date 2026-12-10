@@ -8,13 +8,13 @@
 
 # Fractional bound for the v1.3 case study (run_fractional.py): one array task per day, the same
 # index as run_case_study.sbatch (index j = j-th file in sorted order, 0 = 2020-05-02 ..
-# 124 = 2021-04-29). Each task solves all 144 scenarios and saves after each, so resubmitting a
+# 123 = 2021-04-29). Each task solves all 144 scenarios and saves after each, so resubmitting a
 # task resumes. Independent of the main run: the two can be queued at the same time.
 #   instance set: 18.2 min/t, 3,742 farmers, 5,578.2 t; check on the cluster with
-#   sha256sum data/case_study_instances_v13/MANIFEST.json | cut -c1-16   -> 63f002fb53f53f54
+#   sha256sum data/case_study_instances_v13/MANIFEST.json | cut -c1-16   -> 62b75c700803ce0e  (124 days; 63f002fb53f53f54 = the 125-day set of the 4d784e3 runs)
 #   mkdir -p logs/case_study_frac/out logs/case_study_frac/err
 #   smoke test: sbatch --array=91,26 experiments/fractional_pctsp/run_fractional.sbatch
-#   main run:   sbatch --array=0-124%25 experiments/fractional_pctsp/run_fractional.sbatch
+#   main run:   sbatch --array=0-123%25 experiments/fractional_pctsp/run_fractional.sbatch
 # Defaults: --instances data/case_study_instances_v13 --results results/case_study_v13_frac
 # (arguments after the script name are passed on). When both runs are done:
 #   python experiments/fractional_pctsp/check_fractional.py results/case_study_v13_frac results/case_study_v13
