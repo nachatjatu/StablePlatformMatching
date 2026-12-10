@@ -453,7 +453,7 @@ def main() -> None:
     with GRAPH_PATH.open("rb") as file:
         road_graph = RoadGraph(pickle.load(file))
     instance, prov = load_instance(path, road_graph)
-    v13 = prov.get("protocol") == "v1.3"
+    v13 = str(prov.get("protocol", "")).startswith("v1.3")  # v1.3 and its variants (v1.3-f2, v1.3-f2-ols)
     generator_version = None
     if not v13:  # permuted family: the instances must match the generator's version
         sys.path.insert(0, str(Path(__file__).resolve().parent / "permuted"))

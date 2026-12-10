@@ -21,6 +21,14 @@
 #   main run:
 #   sbatch --array=0-123%25 experiments/case_study/run_case_study.sbatch \
 #          --instances data/case_study_instances_v13 --results results/case_study_v13
+# Variants of v1.3 with Dan's place-level regularity rule (F2: >= 2 dates and median gap > 4 days per place;
+# still one farmer per pickup), same 124 days and the same index -> same seeds:
+#   v1.3-f2     (18.2 min/t; 2,541 farmers, 4,094.3 t; fingerprint be0192be841316ff)
+#   sbatch --array=0-123%25 --job-name=cs_f2 experiments/case_study/run_case_study.sbatch \
+#          --instances data/case_study_instances_v13_f2 --results results/case_study_v13_f2
+#   v1.3-f2-ols (tons = 0.692 t + 0.02398 t/min x dwell; 2,541 farmers, 3,853.2 t; fingerprint 1d7fa9485c442d8d)
+#   sbatch --array=0-123%25 --job-name=cs_f2_ols experiments/case_study/run_case_study.sbatch \
+#          --instances data/case_study_instances_v13_f2_ols --results results/case_study_v13_f2_ols
 
 # Licence setup only (Sherlock's token server). The solver is gurobipy 12.0.3 from the venv
 # (requirements.txt); every result file records gurobi_library_version = 12.0.3.
