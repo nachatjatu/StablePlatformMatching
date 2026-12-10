@@ -3,14 +3,13 @@ Regression tests for the prize-collecting tour DP (PrizeMatrix).
 
 1. The fast DP (`PrizeMatrix.solve`, both the numba kernel and the numpy fallback) returns
    exactly what the original algorithm (`solve_reference`) returns: the same values bit for bit,
-   the same farmer sets and the same order, on the observed days and on case-study instances,
+   the same farmer sets and the same order, on a spread of the v1.3 case-study days,
    for prize vectors chosen to stress ties, signs and magnitudes.
 2. The original algorithm is itself correct: on small instances its best value at every load
    equals the brute-force optimum over all farmer subsets that fit in a truck, where a subset's
    cost is its tour along the routing tree (Route cost minus the truck's fixed cost).
 
-Needs the road graph and the observed days in data/ (skipped otherwise). Case-study instances
-in data/case_study_instances are used when present.
+Needs the road graph and data/case_study_instances_v13 (skipped otherwise).
 """
 
 from __future__ import annotations
@@ -28,8 +27,8 @@ from stable_platform_matchings.graphs.road_graphs import RoadGraph
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 GRAPH_PATH = REPO_ROOT / "data" / "graph_0-14960_00_new.pickle"
-DAYS = sorted((REPO_ROOT / "data" / "anon_14_day_instances").glob("2020-*.yaml"))
-CASE_STUDY = REPO_ROOT / "data" / "case_study_instances"
+CASE_STUDY = REPO_ROOT / "data" / "case_study_instances_v13"
+DAYS = sorted(CASE_STUDY.glob("*.yaml"))[::9]  # 14 days spread over the year
 
 pytestmark = pytest.mark.skipif(not GRAPH_PATH.is_file() or len(DAYS) != 14,
                                 reason="road graph / instance data not available")
@@ -42,13 +41,8 @@ def road_graph() -> RoadGraph:
 
 
 def case_study_paths() -> list[Path]:
-    if not CASE_STUDY.is_dir():
-        return []
-    paths = sorted(CASE_STUDY.glob("c*_d*.yaml"))
-    # a spread of cycles and days, plus the largest instance
-    chosen = paths[14::47][:14]
-    largest = CASE_STUDY / "c09_d14.yaml"
-    return chosen + ([largest] if largest.is_file() and largest not in chosen else [])
+    largest = CASE_STUDY / "2020-09-08.yaml"  # 55 farmers
+    return [largest] if largest.is_file() and largest not in DAYS else []
 
 
 def solver_for(path: Path, road_graph: RoadGraph) -> dyn.DynamicTSPSolver:
@@ -127,16 +121,9 @@ def brute_force_best_by_load(solver: dyn.DynamicTSPSolver, prizes: np.ndarray) -
 
 
 def small_instances() -> list[Path]:
-    days = [p for p in DAYS if p.stem == "2020-08-30"]  # 14 farmers
-    small = []
-    if CASE_STUDY.is_dir():
-        import yaml
-        sizes = []
-        for p in sorted(CASE_STUDY.glob("c*_d*.yaml"))[14:]:
-            with p.open() as file:
-                sizes.append((len(yaml.safe_load(file)["farmers"]), p))
-        small = [p for _, p in sorted(sizes)[:2]]  # the two smallest permuted instances
-    return days + small
+    # 10, 12 and 14 farmers: small enough to enumerate every subset
+    return [p for p in (CASE_STUDY / f"{d}.yaml" for d in ("2021-01-01", "2021-03-05", "2020-10-05"))
+            if p.is_file()]
 
 
 @pytest.mark.parametrize("path", small_instances(), ids=lambda p: p.stem)

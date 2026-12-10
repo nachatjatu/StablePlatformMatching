@@ -1,6 +1,6 @@
 """
-Internal consistency of the optimizer on a small case-study instance (c11_d07: 14 farmers,
-12 intermediaries), with ambiguity levels and fixed costs chosen so the optimum is not the
+Internal consistency of the optimizer on a small case-study instance (v1.3 day 2020-06-28:
+35 farmers, 12 intermediaries), with ambiguity levels and fixed costs chosen so the optimum is not the
 minimum-cost matching.
 
 1. Primal-dual agreement. For a branch, `solve_dual_for_branch` (columns: intermediary sets)
@@ -17,7 +17,7 @@ minimum-cost matching.
 
 Money is compared with an absolute tolerance of 1e-7 of the fruit value V.
 
-Needs the road graph and data/case_study_instances_12_cap (skipped otherwise). Slow (about
+Needs the road graph and data/case_study_instances_v13 (skipped otherwise). Slow (about
 twenty seconds): run with
     python3 -m pytest tests/test_optimizer_consistency.py -m slow -q
 """
@@ -31,13 +31,13 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 GRAPH_PATH = REPO_ROOT / "data" / "graph_0-14960_00_new.pickle"
-INSTANCE_PATH = REPO_ROOT / "data" / "case_study_instances_12_cap" / "c11_d07.yaml"
+INSTANCE_PATH = REPO_ROOT / "data" / "case_study_instances_v13" / "2020-06-28.yaml"
 MONEY_TOL = 1e-7  # share of V
 
 pytestmark = [
     pytest.mark.slow,
     pytest.mark.skipif(not (GRAPH_PATH.is_file() and INSTANCE_PATH.is_file()),
-                       reason="needs the road graph and data/case_study_instances_12_cap"),
+                       reason="needs the road graph and data/case_study_instances_v13"),
 ]
 
 OPTION_VARIANTS = {
@@ -150,7 +150,7 @@ def test_fleets_smaller_than_the_cheapest_fleet():
         het_costs=het, backend="gurobi", vrp_mode="exact", threads=1, verbose=False))
 
     capacity_bound = -(-sum(f.quantity for f in instance.farmers) // instance.truck_capacity_tons)
-    # 3 < 4 on this instance
+    # capacity bound < cheapest fleet size on this instance
     assert min(optimizer.routing_cost_by_truck_count) == capacity_bound < optimizer.min_cost_trucks
 
     branch = Branch(set(), set())

@@ -17,3 +17,5 @@ logs/*
 !logs/exp_14/
 # raw GPS routes with real intermediary names: never commit
 ValentijnRoutes/
+# macOS folder metadata
+.DS_Store
