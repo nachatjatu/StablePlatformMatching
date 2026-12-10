@@ -273,15 +273,9 @@ def solve_enumeration(
     n_evaluated = 0
     stop_bound = None
     for cost, members in candidates:
-        # every remaining candidate has cost >= this one, hence bound <= U. The gap test
-        # needs an incumbent: like the branch-and-bound root, the first candidate is always
-        # evaluated (relative_gap is inf without one, and inf <= inf for threshold inf)
+        # every remaining candidate has cost >= this one, hence bound <= U
         U = U_0 - (cost - C_0)
-        has_incumbent = optimizer.state.best_lb_result is not None
-        if not optimizer.exceeds_global_lb(U, optimizer.tol.branch_prune) or (
-            has_incumbent
-            and relative_gap(optimizer.state.best_lb, U) <= optimizer.options.early_stop_threshold
-        ):
+        if not optimizer.exceeds_global_lb(U, optimizer.tol.branch_prune):
             stop_bound = U
             break
 
@@ -448,27 +442,6 @@ def solve_paper_bnb(
             max(branch_solution.upper_bound for branch_solution in active_branches),
             optimizer.state.best_ub
         )
-
-        # terminate if optimality gap is small enough
-        if (
-            relative_gap(optimizer.state.best_lb, optimizer.state.best_ub)
-            <= optimizer.options.early_stop_threshold
-        ):
-            optimizer.state.instance_summary.termination = "early_stop"
-            previous_lb = optimizer.state.best_lb
-            previous_ub = optimizer.state.best_ub
-
-            optimizer.record_summary()
-
-            print_bound_update(
-                optimizer,
-                title="Search Complete",
-                status="Early stopping; relative gap below threshold",
-                previous_lb=previous_lb,
-                previous_ub=previous_ub,
-                fill="=",
-            )
-            break
 
         # prune active branches whose upper bound cannot exceed global lower bound
         active_branches = [
@@ -637,20 +610,12 @@ def solve_branch_paper_bnb(
     # compute upper bound UB^n by forcing solver to use min cost matching while relaxing
     # the no-payment constraint. This makes the min cost matching automatically optimal
     # and hence this forced upper bound is a true upper bound.
-    if optimizer.options.early_stop_threshold == float("inf"):
-        forced_ub_result = optimizer.solve_primal_for_branch(
-            branch=branch, 
-            sol_type="forced_upper_bound",
-            compute_farmer_welfare=False,
-            compute_intermediary_welfare=False
-        )
-    else:
-        forced_ub_result = optimizer.solve_primal_for_branch(
-            branch=branch, 
-            sol_type="forced_upper_bound",
-            compute_farmer_welfare=True,
-            compute_intermediary_welfare=False
-        )
+    forced_ub_result = optimizer.solve_primal_for_branch(
+        branch=branch,
+        sol_type="forced_upper_bound",
+        compute_farmer_welfare=True,
+        compute_intermediary_welfare=False
+    )
 
     optimizer.output.subsection("Upper-Bound Candidate")
     optimizer.output.metric("Objective", forced_ub_result.platform_profit)
@@ -692,61 +657,54 @@ def solve_branch_paper_bnb(
 
         return BranchSolution(status="stop", branch=branch)
 
-    if optimizer.options.early_stop_threshold == float("inf"):
-        return BranchSolution(
-            status="active",
-            branch=branch,
-            upper_bound=forced_ub_result.platform_profit,
-        )
+    # check that farmer welfare solution is present
+    if (
+        forced_ub_result.max_farmer_welfare_result is None
+        or forced_ub_result.max_farmer_welfare_result.intermediary_profits is None
+    ):
+        raise RuntimeError("farmer welfare solution is not present.")
+
+    max_farmer_welfare_int_profits = (
+        forced_ub_result.max_farmer_welfare_result.intermediary_profits
+    )
+
+    # guide using intermediary profits from max farmer welfare solution if using guided
+    # option, otherwise sample randomly for positive profit intermediaries.
+    if max_violation_branching:
+        intermediary_profits = max_farmer_welfare_int_profits
     else:
-        # check that farmer welfare solution is present
+        intermediary_profits = {
+            intermediary_id: optimizer.state.rng.uniform(0, 1)
+            if max_farmer_welfare_int_profits[intermediary_id] > optimizer.tol.random_branch
+            else 0.0
+            for intermediary_id in optimizer.intermediary_ids
+        }
+
+    branch_on = None
+    max_profit = -float("inf")
+    for intermediary_id in intermediary_profits:
         if (
-            forced_ub_result.max_farmer_welfare_result is None
-            or forced_ub_result.max_farmer_welfare_result.intermediary_profits is None
+            intermediary_id not in branch.min_cost_set
+            and intermediary_id not in branch.forced_match
+            and intermediary_id not in branch.forced_unmatch
         ):
-            raise RuntimeError("farmer welfare solution is not present.")
+            if intermediary_profits[intermediary_id] > max_profit:
+                max_profit = intermediary_profits[intermediary_id]
+                branch_on = intermediary_id
 
-        max_farmer_welfare_int_profits = (
-            forced_ub_result.max_farmer_welfare_result.intermediary_profits
+    if branch_on is None:
+        optimizer.output.status(
+            "No eligible intermediary remains for branching; closing branch"
         )
+        return BranchSolution(status="stop", branch=branch)
 
-        # guide using intermediary profits from max farmer welfare solution if using guided
-        # option, otherwise sample randomly for positive profit intermediaries.
-        if max_violation_branching:
-            intermediary_profits = max_farmer_welfare_int_profits
-        else:
-            intermediary_profits = {
-                intermediary_id: optimizer.state.rng.uniform(0, 1)
-                if max_farmer_welfare_int_profits[intermediary_id] > optimizer.tol.random_branch
-                else 0.0
-                for intermediary_id in optimizer.intermediary_ids
-            }
-
-        branch_on = None
-        max_profit = -float("inf")
-        for intermediary_id in intermediary_profits:
-            if (
-                intermediary_id not in branch.min_cost_set
-                and intermediary_id not in branch.forced_match
-                and intermediary_id not in branch.forced_unmatch
-            ):
-                if intermediary_profits[intermediary_id] > max_profit:
-                    max_profit = intermediary_profits[intermediary_id]
-                    branch_on = intermediary_id
-
-        if branch_on is None:
-            optimizer.output.status(
-                "No eligible intermediary remains for branching; closing branch"
-            )
-            return BranchSolution(status="stop", branch=branch)
-
-        return BranchSolution(
-            status="active",
-            branch=branch,
-            branch_on=branch_on,
-            intermediary_profits=intermediary_profits,
-            upper_bound=forced_ub_result.platform_profit,
-        )
+    return BranchSolution(
+        status="active",
+        branch=branch,
+        branch_on=branch_on,
+        intermediary_profits=intermediary_profits,
+        upper_bound=forced_ub_result.platform_profit,
+    )
 
 
 def solve_lagrangian_bnp(
@@ -835,27 +793,6 @@ def solve_lagrangian_bnp(
             max(branch_solution.upper_bound for branch_solution in active_branches),
             optimizer.state.best_ub
         )
-
-        # terminate if optimality gap is small enough
-        if (
-            relative_gap(optimizer.state.best_lb, optimizer.state.best_ub) 
-            <= optimizer.options.early_stop_threshold
-        ):
-            optimizer.state.instance_summary.termination = "early_stop"
-            previous_lb = optimizer.state.best_lb
-            previous_ub = optimizer.state.best_ub
-            
-            optimizer.record_summary()
-
-            print_bound_update(
-                optimizer,
-                title="Search Complete",
-                status="Early stopping; relative gap below threshold",
-                previous_lb=previous_lb,
-                previous_ub=previous_ub,
-                fill="=",
-            )
-            break
 
         # prune branches whose upper bound cannot exceed global lower bound
         active_branches = [

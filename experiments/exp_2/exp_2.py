@@ -38,7 +38,6 @@ HET_COST_SD = 100_000.0
 VRP_MODE = "exact"
 VRP_TIME_LIMIT_SECONDS = 1800
 VRP_MIP_GAP = 1e-4  # relative gap for VRP solves; Gurobi's default MIPGap
-EARLY_STOP_THRESHOLD = 1e-4  # relative B&B gap at which solves stop; matches VRP_MIP_GAP
 EPSILONS = [1, 2, 3, 4, 5, 6, 7, 8, 9]
 RESULTS_DIR = Path("results") / "exp_2_sweep_mod"
 
@@ -172,7 +171,6 @@ def run_job(
                 strategy="paper_bnb",
                 structured_farmer_payments=structured,
                 dominance_constraints=dominance,
-                early_stop_threshold=EARLY_STOP_THRESHOLD,
                 hist_set_method="instance_farmers",
                 pay_unmatched=pay_unmatched,
                 seed=optimizer_seed,
@@ -269,7 +267,6 @@ def main() -> None:
                 VRP_TIME_LIMIT_SECONDS
             ),
             "vrp_mip_gap": VRP_MIP_GAP,
-            "early_stop_threshold": EARLY_STOP_THRESHOLD,
         },
     }
 

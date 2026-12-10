@@ -192,9 +192,6 @@ class SolverOptions:
     strategy: SolverStrategy = "paper_bnb"
     structured_farmer_payments: bool = False
     dominance_constraints: bool = False
-    # relative gap at which branch-and-bound stops: 0 proves optimality; inf stops at the
-    # root (paper_bnb then returns its root heuristic)
-    early_stop_threshold: float = 0.0
     hist_set_method: str = "instance_farmers"
     pay_unmatched: bool = False
     stabilize_final_solution: bool = True
