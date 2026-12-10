@@ -18,6 +18,11 @@
 # Defaults: --instances data/case_study_instances_v13 --results results/case_study_v13_frac
 # (arguments after the script name are passed on). When both runs are done:
 #   python experiments/fractional_pctsp/check_fractional.py results/case_study_v13_frac results/case_study_v13
+# Variants with the place-level regularity rule (see run_case_study.sbatch for fingerprints):
+#   sbatch --array=0-123%25 --job-name=frac_f2 experiments/fractional_pctsp/run_fractional.sbatch \
+#          --instances data/case_study_instances_v13_f2 --results results/case_study_v13_f2_frac
+#   sbatch --array=0-123%25 --job-name=frac_f2_ols experiments/fractional_pctsp/run_fractional.sbatch \
+#          --instances data/case_study_instances_v13_f2_ols --results results/case_study_v13_f2_ols_frac
 
 # Same environment as run_case_study.sbatch
 ml gurobi/11.0.2
