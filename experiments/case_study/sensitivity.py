@@ -5,9 +5,10 @@ For each instance set (a results directory; the chosen set may be the full 144-s
 its kappa = 1 slice is read):
     profit by eps_bar     sum over the days of Pi* (Rp) and its mean per day; share of days with Pi* > 0
     loss at eps_bar = 9   -sum Pi* at eps_bar = 9 when negative
-    premium               break-even price premium: max(0, -Pi*) / tons of the day, in Rp/t and as a
-                          share of the fruit price p; mean over days and the total-based figure
-                          (sum of max(0, -Pi*) / sum of tons)
+    premium needed        the mean platform profit at eps_bar = 9 (mean over days of Pi*; the premium
+                          needed is its negative), in Rp per day, also per ton and as a share of V
+    break-even premium    (secondary) sum of max(0, -Pi*) / sum of tons: what a per-ton price premium
+                          would need to be for no day to lose money
     utilization           status quo: mean n_t / K over truck-days with farmers; platform: tons /
                           (trucks matched x K) in the optimal solution, mean over days
 
@@ -29,6 +30,8 @@ K = 9.0  # truck capacity (t), as in the instances
 
 def rows(name: str, results: Path) -> list[dict]:
     out = []
+    if not any(results.glob("*.json.gz")):
+        raise SystemExit(f"{name}: no result files in {results}")
     for path in sorted(results.glob("*.json.gz")):
         with gzip.open(path, "rt", encoding="utf-8") as f:
             job = json.load(f)
@@ -68,6 +71,8 @@ def main() -> None:
     print((g.profit.sum().unstack() / 1e6).reindex(order).round(1).to_string())
     print("\nShare of days with Pi* > 0")
     print(g.profit.apply(lambda x: (x > 0).mean()).unstack().reindex(order).round(2).to_string())
+    print("\nMean platform profit per day (thousand Rp), by eps_bar; the premium needed is -mean at eps_bar = 9")
+    print((g.profit.mean().unstack() / 1e3).reindex(order).round(1).to_string())
     print("\nBreak-even price premium (Rp/t, total-based: sum max(0,-Pi*) / sum tons), by eps_bar")
     print(g.apply(lambda d: np.maximum(0, -d.profit).sum() / d.tons.sum()).unstack().reindex(order).round(0).to_string())
     per = R.drop_duplicates(["set", "day"]).groupby("set")
@@ -77,8 +82,10 @@ def main() -> None:
     S = pd.DataFrame({
         "variant": per.variant.first(), "days": per.day.nunique(), "tons": per.tons.sum().round(1),
         "loss at eps 9 (M Rp)": at(9, lambda d: max(0.0, -d.profit.sum()) / 1e6).round(1),
-        "premium at eps 9 (Rp/t)": at(9, lambda d: np.maximum(0, -d.profit).sum() / d.tons.sum()).round(0),
-        "premium at eps 9 (% of p)": at(9, lambda d: 100 * np.maximum(0, -d.profit).sum() / d.fruit_value.sum()).round(2),
+        "mean Pi* at eps 9 (k Rp/day)": at(9, lambda d: d.profit.mean() / 1e3).round(1),
+        "premium needed (Rp/t)": at(9, lambda d: -d.profit.sum() / d.tons.sum()).round(0),
+        "premium needed (% of V)": at(9, lambda d: -100 * d.profit.sum() / d.fruit_value.sum()).round(3),
+        "break-even premium at eps 9 (Rp/t)": at(9, lambda d: np.maximum(0, -d.profit).sum() / d.tons.sum()).round(0),
         "util status quo": per.util_sq.mean().round(3),
         "util platform (eps 1)": at(1, lambda d: d.util_platform.mean()).round(3),
     }).reindex(order)

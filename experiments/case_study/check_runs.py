@@ -15,7 +15,8 @@ Tolerances: profits compare up to the B&B's pruning tolerance (1 Rp) plus 1e-9 V
 the welfare reoptimizations, which keep profit >= Pi* - 1 Rp); identities
 and equalities to 1e-8 V; epsilons to 1e-8.
 
-Run from the repo root:  python experiments/case_study/check_runs.py [results dir]
+Run from the repo root:  python experiments/case_study/check_runs.py [results dir] [--expect N]
+(--expect 9 for the --kappa1 sensitivity slices; default 144)
 """
 
 from __future__ import annotations
@@ -39,8 +40,14 @@ def solver_tol(V: float) -> float:
 
 
 def main() -> None:
-    root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("results/case_study")
+    args = sys.argv[1:]
+    expect = 144  # --expect N: scenarios per file (9 for the --kappa1 sensitivity slices)
+    if "--expect" in args:
+        i = args.index("--expect"); expect = int(args[i + 1]); del args[i:i + 2]
+    root = Path(args[0]) if args else Path("results/case_study")
     files = sorted(root.glob("*.json.gz"))  # c{cc}_d{dd} (permuted family) or YYYY-MM-DD (v1.3)
+    if not files:
+        raise SystemExit(f"{root}: no result files")
     violations: dict[str, list[str]] = defaultdict(list)
     times, npm_times, setup, n_runs = [], [], [], 0
     counts = Counter()
@@ -52,8 +59,8 @@ def main() -> None:
         inst = job["instance"]
         name = inst["name"]
         setup.append(inst["setup_time"])
-        if job["n_runs"] != 144:
-            violations["incomplete"].append(f"{name}: {job['n_runs']} of 144 scenarios")
+        if job["n_runs"] != expect:
+            violations["incomplete"].append(f"{name}: {job['n_runs']} of {expect} scenarios")
         if not all(v.get("proven_optimal") for v in inst["vrp_solves"]):
             violations["C6"].append(f"{name}: a VRP solve not proven optimal")
         for r in job["runs"]:
