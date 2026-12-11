@@ -82,6 +82,7 @@ def main() -> None:
     ap.add_argument("--instances", type=Path, default=INSTANCE_DIR)
     ap.add_argument("--results", type=Path, default=RESULTS_DIR)
     ap.add_argument("--scenarios", type=int, default=None, help="only the first N scenarios (smoke tests)")
+    ap.add_argument("--kappa1", action="store_true", help="only kappa_dev = kappa_cost = 1 (sensitivity runs)")
     args = ap.parse_args()
 
     path = cs.instance_paths(args.instances)[args.index]  # checks MANIFEST.json
@@ -140,7 +141,7 @@ def main() -> None:
             "runs": [],
         }
 
-    scenarios = cs.SCENARIOS[: args.scenarios] if args.scenarios else cs.SCENARIOS
+    scenarios = cs.selected_scenarios(args)
     current_kappa_cost = None
     for scenario in scenarios:
         if scenario in done:

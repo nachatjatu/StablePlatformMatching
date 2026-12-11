@@ -91,6 +91,13 @@ KAPPA_DEVS = [0.5, 1.0, 1.5, 2.0]
 KAPPA_COSTS = [0.5, 1.0, 1.5, 2.0]
 # grouped by kappa_cost so the fixed costs are reset only four times
 SCENARIOS = [(e, d, c) for c in KAPPA_COSTS for d in KAPPA_DEVS for e in EPS_BARS]
+# --kappa1 (sensitivity runs): only the slice kappa_dev = kappa_cost = 1, eps_bar = 1..9 (same seeds and files)
+KAPPA1_SCENARIOS = [s for s in SCENARIOS if s[1] == 1.0 and s[2] == 1.0]
+
+
+def selected_scenarios(args) -> list:
+    chosen = KAPPA1_SCENARIOS if getattr(args, "kappa1", False) else SCENARIOS
+    return chosen[: args.scenarios] if args.scenarios else chosen
 
 HIST_SET_METHOD = "instance_farmers"  # n_t = tons of t's own farmers in the instance
 VRP_MODE = "exact"
@@ -438,6 +445,8 @@ def main() -> None:
                         help="print eps_t and sigma_t(kappa_cost) under four scenarios")
     parser.add_argument("--scenarios", type=int, default=None,
                         help="solve only the first N scenarios (smoke tests)")
+    parser.add_argument("--kappa1", action="store_true",
+                        help="solve only kappa_dev = kappa_cost = 1 (eps_bar = 1..9; sensitivity runs)")
     parser.add_argument("--instances", type=Path, default=None,
                         help=f"instance directory (default {INSTANCE_DIR}); e.g. data/case_study_instances_12")
     parser.add_argument("--results", type=Path, default=None,
@@ -554,7 +563,7 @@ def main() -> None:
     for run in done:
         payload.add_run(run)
 
-    scenarios = SCENARIOS[: args.scenarios] if args.scenarios else SCENARIOS
+    scenarios = selected_scenarios(args)
     current_kappa_cost = None
     for scenario in scenarios:
         if scenario in done_keys:

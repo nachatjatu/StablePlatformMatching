@@ -11,6 +11,15 @@
 # the script name are passed to run_case_study.py. Earlier instance families (the 714 permuted
 # instances and their 12-intermediary and capped variants) and their commands are under the git
 # tag pre-cleanup-2026-12.
+# Protocol v2 daily instances (124 days, all 14 intermediaries; fingerprint 8644f1a15255945a):
+#   sbatch --array=0-123%25 experiments/case_study/run_case_study.sbatch \
+#          --instances data/case_study_instances_v2 --results results/case_study_v2
+#   sensitivity (kappa_dev = kappa_cost = 1 only, 9 scenarios per day; summary: experiments/case_study/sensitivity.py):
+#   for v in rate hinge nolandcover q080 q090 q110; do sbatch --array=0-123%25 --time=01:00:00 --job-name=sens_$v \
+#          experiments/case_study/run_case_study.sbatch --kappa1 \
+#          --instances data/case_study_instances_v2_$v --results results/sens_v2_$v; done
+#   fingerprints (sha256sum MANIFEST.json | cut -c1-16): rate 9814ad6e558cbbf9, hinge 0fbb58e1e09ce231,
+#   nolandcover c92feb39aceeddd6, q080 cbaf5b7f6c84d9bb, q090 704f6e5732864585, q110 7876b68eefee9537
 # Protocol v1.3 daily instances (InstancePipeline; 124 observed days, one farmer per pickup;
 # index j = j-th file in sorted order, 0 = 2020-05-02 .. 123 = 2021-04-29; MANIFEST.json is checked):
 #   smoke test (smallest day, slowest setup):
