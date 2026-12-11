@@ -25,7 +25,8 @@
 #          --instances data/case_study_instances_v13_f2_ols --results results/case_study_v13_f2_ols_frac
 
 # Same environment as run_case_study.sbatch
-ml gurobi/11.0.2
+# Gurobi licence from Sherlock's token server; the module version matches the venv's gurobipy (requirements.txt).
+ml gurobi/13.0.1
 ml python/3.12
 ml py-numpy/2.2.6
 ml viz

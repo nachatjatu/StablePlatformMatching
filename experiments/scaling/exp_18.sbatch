@@ -9,7 +9,8 @@
 # --time: worst case is ~19 h (VRP 1 h + 3 methods x 6 h + setup); directives must stay contiguous
 
 # Load required modules
-ml gurobi/11.0.2
+# Gurobi licence from Sherlock's token server; the module version matches the venv's gurobipy (requirements.txt).
+ml gurobi/13.0.1
 ml python/3.12
 ml py-numpy/2.2.6
 ml viz

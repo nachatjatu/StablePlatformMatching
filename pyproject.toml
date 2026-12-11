@@ -10,7 +10,7 @@ requires-python = ">=3.11"
 
 dependencies = [
     "geopandas",
-    "gurobipy>=12,<13",
+    "gurobipy>=13,<14",   # 13.0.1 = Sherlock module gurobi/13.0.1 (licence); same version locally
     "matplotlib",
     "names-generator",
     "networkx",
