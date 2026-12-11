@@ -51,6 +51,7 @@ import argparse
 import gzip
 import json
 import pickle
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -67,6 +68,12 @@ from stable_platform_matchings.optimization.options import OptimizerParams, Solv
 import stable_platform_matchings.experiments.utils as utils
 
 import case_costs  # same folder: fixed_costs, MASTER_SEED
+
+DAILY_PROTOCOLS = ("v1.3", "v2")   # InstancePipeline protocols with one observed day per file (v1.3-f2 etc. included)
+
+
+def is_daily(prov) -> bool:
+    return str(prov.get("protocol", "")).startswith(DAILY_PROTOCOLS)
 
 EXPERIMENT = "case_study"
 SCHEMA_VERSION = 2  # 2: adds npm_capped
@@ -453,7 +460,7 @@ def main() -> None:
     with GRAPH_PATH.open("rb") as file:
         road_graph = RoadGraph(pickle.load(file))
     instance, prov = load_instance(path, road_graph)
-    v13 = str(prov.get("protocol", "")).startswith("v1.3")  # v1.3 and its variants (v1.3-f2, v1.3-f2-ols)
+    v13 = is_daily(prov)  # one observed day per file: v1.3 and its variants, and v2
     generator_version = None
     if not v13:  # permuted family: the instances must match the generator's version
         sys.path.insert(0, str(Path(__file__).resolve().parent / "permuted"))

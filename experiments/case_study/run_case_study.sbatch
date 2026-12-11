@@ -30,9 +30,10 @@
 #   sbatch --array=0-123%25 --job-name=cs_f2_ols experiments/case_study/run_case_study.sbatch \
 #          --instances data/case_study_instances_v13_f2_ols --results results/case_study_v13_f2_ols
 
-# Licence setup only (Sherlock's token server). The solver is gurobipy 12.0.3 from the venv
-# (requirements.txt); every result file records gurobi_library_version = 12.0.3.
-ml gurobi/11.0.2
+# Licence setup only (Sherlock's token server). The solver is gurobipy 13.0.1 from the venv
+# (requirements.txt); every result file records gurobi_library_version (12.0.3 for the v1.3 runs of 4d784e3).
+# Gurobi licence from Sherlock's token server; the module version matches the venv's gurobipy (requirements.txt).
+ml gurobi/13.0.1
 ml python/3.12
 ml py-numpy/2.2.6
 ml viz

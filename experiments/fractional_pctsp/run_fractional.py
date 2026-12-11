@@ -89,8 +89,8 @@ def main() -> None:
     with cs.GRAPH_PATH.open("rb") as fh:
         road_graph = RoadGraph(pickle.load(fh))
     instance, prov = cs.load_instance(path, road_graph)
-    if not str(prov.get("protocol", "")).startswith("v1.3"):  # v1.3 and its variants (v1.3-f2, v1.3-f2-ols)
-        raise SystemExit(f"{path}: not a v1.3 instance")
+    if not cs.is_daily(prov):  # v1.3 and its variants, and v2
+        raise SystemExit(f"{path}: not a daily (v1.3 / v2) instance")
     n = {t: float(q) for t, q in status_quo_quantities_for_method(instance, cs.HIST_SET_METHOD).items()}
     sigma = case_costs.fixed_costs(instance, prov)
     F = instance.truck_fixed_cost
