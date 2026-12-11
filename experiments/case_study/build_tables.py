@@ -46,6 +46,8 @@ def main() -> None:
     args = parser.parse_args()
     results, out = args.results, args.out
     files = sorted(results.glob("*.json.gz"))  # c{cc}_d{dd} (permuted family) or YYYY-MM-DD (v1.3)
+    if not files:
+        raise SystemExit(f"{results}: no result files")
     if files and files[0].name.startswith("c") and len(files) != 714:
         print(f"warning: {len(files)} result files, expected 714")
     inst_rows, run_rows, int_rows, farm_rows = [], [], [], []

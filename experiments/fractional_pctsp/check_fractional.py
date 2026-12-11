@@ -39,6 +39,8 @@ def load(directory: Path) -> dict[str, dict]:
         with gzip.open(path, "rt", encoding="utf-8") as fh:
             job = json.load(fh)
         out[job["instance"]["name"]] = job
+    if not out:
+        raise SystemExit(f"{directory}: no result files")
     return out
 
 

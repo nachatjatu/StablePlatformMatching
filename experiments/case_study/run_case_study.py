@@ -165,6 +165,10 @@ def instance_paths(directory: Path) -> list[Path]:
 def load_instance(path: Path, road_graph: RoadGraph | None) -> tuple[Instance, dict]:
     with path.open() as file:
         provenance = yaml.safe_load(file)["provenance"]
+    with path.open() as file:
+        mills = yaml.safe_load(file)["mills"]
+    if len(mills) == 1:  # per-mill sets (make_mill_sets.py) list their one mill; the default mill is the v2 one
+        Instance.MILL_LOC = list(mills[0]["location"])
     instance = Instance.from_yaml(path)
     if road_graph is not None:
         instance.set_graph(road_graph, tree_terminals=TREE_TERMINALS)
