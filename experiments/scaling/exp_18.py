@@ -3,15 +3,30 @@
 Each array job generates one synthetic instance with T intermediaries using the instance
 generator (as in exp_9): T intermediaries are sampled from the empirical location KDE, a
 two-cycle pickup calendar is drawn for them, and the instance is one random day of the second
-cycle, with the first cycle as history. A generated day has ~1.35 farmers per intermediary
-(about half the intermediaries have no pickups on a given day), so T = 15..150 gives ~20-300
-farmers, covering the paper's Fig. 6 range; the count varies a lot by day. eps_t ~ U[0, 6]
-and fixed costs are sampled as in exp_1. The instance is solved with three methods on the same
-node:
+cycle, with the first cycle as history. The generator is calibrated on the v2 case-study
+instances (data/generator_v2: build_calibration_v2.py, fit_alpha_sigma.py); the count of farmers
+per intermediary varies a lot by day. Fixed costs and ambiguity follow the
+case study (experiments/case_study) at kappa_dev = kappa_cost = 1:
+    sigma_t = F + 2 * travel_t   travel_t = one-way road cost from t's base to the mill on the full
+                                 road graph (case_costs.road_travel_costs; no noise, as the v2 days)
+    eps_t   = EPS_BAR            for every t
+and the routing tree spans the mill and the farmers (the case study's TREE_TERMINALS). The
+instance is solved with seven methods on the same node:
 
-    efficient     fix the minimum-cost (efficient) matching, optimize payments (§4.3)
-    npm_uncapped  network-prioritized matching, uncapped
-    paper_bnb     the exact branch-and-bound
+    efficient         fix the minimum-cost (efficient) matching, optimize payments (§4.3)
+    npm_uncapped      network-prioritized matching, priority sigma_t / (n_t + eps_t)
+    npm_capped        the same with priority sigma_t / min(K, n_t + eps_t), K = truck capacity
+    paper_bnb         the exact branch-and-bound (largest-violation branching, min-W^T tie-breaking)
+    paper_bnb_random  the same B&B, branching on a random violator of the min-W^T solution
+                      (the original code's alternative)
+    paper_bnb_random_v2  the same B&B, branching on the largest violation of the LP's own optimal
+                      solution, no welfare re-optimization, ties at random (§3.2's alternative
+                      "with random tie-breaking and that ignores degeneracy": the "twofold" claim)
+    lagrangian_bnp    the Lagrangian branch-and-price benchmark (§4.1's "factor of five" claim)
+
+The last two repeat exp_19 (archived) on larger instances: there, on exp_1's small case-study
+instances (median 2 s), Lagrangian took 4.8x the paper B&B's total time (6.2x on the hardest
+fifth) and random tie-breaking was no slower (0.96x).
 
 Routing is approximate: one VRP (the minimum-cost matching) is solved once per instance, with a
 time limit, and shared by all three methods; other truck counts extrapolate its cost. Each method
@@ -29,6 +44,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+import networkx as nx
 import numpy as np
 
 from stable_platform_matchings import InstanceGenerator, Optimizer
@@ -42,13 +58,16 @@ T_LEVELS = [15, 30, 45, 60, 75, 90, 105, 120, 135, 150]  # intermediaries: ~20-3
 N_REPLICATES = 10
 N_JOBS = len(T_LEVELS) * N_REPLICATES
 
-DATA_DIR = Path("data")
-FARMERS_FULL_CSV_PATH = DATA_DIR / "farmers.csv"
-FARMERS_14_CSV_PATH = DATA_DIR / "farmers_14.csv"
-INTERMEDIARIES_CSV_PATH = DATA_DIR / "intermediaries.csv"
-GRAPH_PKL_PATH = DATA_DIR / "graph_0-14960_00_new.pickle"
-ALPHA_JSON_PATH = DATA_DIR / "precomputed_alpha.json"
-SIGMAS_JSON_PATH = DATA_DIR / "precomputed_sigmas.json"
+# generator calibration: the v2 case-study instances (build_calibration_v2.py, fit_alpha_sigma.py).
+# The one farmers file serves as both the full history and the inactivity data: the daily
+# inactivity rate is the share of the 14 trucks without farmers on a v2 day.
+CALIBRATION_DIR = Path("data/generator_v2")
+FARMERS_FULL_CSV_PATH = CALIBRATION_DIR / "farmers.csv"
+FARMERS_14_CSV_PATH = CALIBRATION_DIR / "farmers.csv"
+INTERMEDIARIES_CSV_PATH = CALIBRATION_DIR / "intermediaries.csv"
+ALPHA_JSON_PATH = CALIBRATION_DIR / "alpha.json"
+SIGMAS_JSON_PATH = CALIBRATION_DIR / "sigmas.json"
+GRAPH_PKL_PATH = Path("data/graph_0-14960_00_new.pickle")
 
 # generated calendar (as in exp_9): the instance is a day of the last cycle, with N_HIST_SETS
 # full cycles of history behind it
@@ -60,11 +79,10 @@ INSTANCE_DAYS = list(range(N_HIST_SETS * CYCLE_LENGTH, N_CYCLES * CYCLE_LENGTH))
 # the generator's day-matched historical sets are unused (see exp_9)
 HIST_SET_METHOD = "instance_farmers"
 
-# epsilons and fixed costs: identical to exp_1 (farmer quantities come from the generator)
-MIN_EPSILON = 0.0
-MAX_EPSILON = 6.0
-HET_COST_MEAN = 0.0
-HET_COST_SD = 100_000.0
+# ambiguity and fixed costs: the case study at kappa_dev = kappa_cost = 1 (module docstring)
+EPS_BAR = 3.0  # the case study's middle level (its Fig. A2 center panel)
+FIXED_COST_TRAVEL_FACTOR = 2.0  # round trip, as case_costs.FIXED_COST_TRAVEL_FACTOR
+TREE_TERMINALS = "farmers"  # as run_case_study.TREE_TERMINALS
 
 VRP_MODE = "approximate"
 VRP_TIME_LIMIT_SECONDS = 3600
@@ -76,28 +94,31 @@ LP_METHOD = 1
 # fixed Gurobi thread count for every solve: SLURM may hand a job more CPUs than requested
 # (e.g. to satisfy a memory-per-CPU cap), and timings must not depend on that
 SOLVER_THREADS = 4
-METHODS = ["efficient", "npm_uncapped", "paper_bnb"]  # heuristics first: saved even if B&B runs long
+# heuristics first (saved even if a B&B runs long), then the paper's B&B, then the benchmarks
+METHODS = ["efficient", "npm_uncapped", "npm_capped", "paper_bnb", "paper_bnb_random",
+           "paper_bnb_random_v2", "lagrangian_bnp"]
 
-EXPERIMENT = "exp_18_gen"  # results/exp_18 is the earlier merged-day design
+EXPERIMENT = "exp_18_v2"  # exp_18_gen (archived) used the original calibration and exp_1's costs
 RESULTS_DIR = Path("results") / EXPERIMENT
 
 
-def sample_epsilons(instance: Instance, rng: np.random.Generator) -> dict[str, float]:
-    """Sample an epsilon for every intermediary (as in exp_1)."""
-    return {
-        intermediary.id: float(rng.uniform(MIN_EPSILON, MAX_EPSILON))
-        for intermediary in instance.intermediaries
-    }
+def road_travel_costs(instance: Instance) -> dict[str, float]:
+    """
+    One-way travel cost (Rp) from each intermediary's base to the mill along the shortest path on
+    the full road graph, with the routing's edge weights and unit cost: case_costs.road_travel_costs
+    for an Instance that already has its graph.
+    """
+    mill = instance.entity_id_to_graph_node[instance.mill.id]
+    lengths = nx.single_source_dijkstra_path_length(instance.graph.undirected_graph, mill, weight="weight")
+    return {t.id: float(lengths[instance.entity_id_to_graph_node[t.id]] * instance.truck_cost_per_m)
+            for t in instance.intermediaries}
 
 
-def perturb_het_costs(instance: Instance, rng: np.random.Generator) -> dict[str, float]:
-    """Sample heterogeneous costs for every intermediary (as in exp_1)."""
-    return {
-        intermediary.id: float(
-            4.0 * instance.dist_to_mill[intermediary.id] + rng.normal(HET_COST_MEAN, HET_COST_SD)
-        )
-        for intermediary in instance.intermediaries
-    }
+def fixed_costs(instance: Instance) -> tuple[dict[str, float], dict[str, float]]:
+    """sigma_t = F + 2 * travel_t (case_costs.fixed_costs with no noise), and travel_t."""
+    travel = road_travel_costs(instance)
+    sigma = {t: instance.truck_fixed_cost + FIXED_COST_TRAVEL_FACTOR * c for t, c in travel.items()}
+    return sigma, travel
 
 
 def cpu_model() -> str:
@@ -121,8 +142,8 @@ def main() -> None:
     n_intermediaries = T_LEVELS[job_id // N_REPLICATES]
     replicate = job_id % N_REPLICATES
 
-    # seeding: generator streams (intermediaries, calendar), a sampling stream (instance day,
-    # epsilons, fixed costs) and a solver seed
+    # seeding: generator streams (intermediaries, calendar), a sampling stream (instance day)
+    # and a solver seed
     seed_sequence = np.random.SeedSequence([BASE_SEED, job_id])
     intermediary_ss, calendar_ss, sampling_ss, optimizer_ss = seed_sequence.spawn(4)
     intermediary_seed = int(intermediary_ss.generate_state(1, dtype=np.uint32)[0])
@@ -149,8 +170,10 @@ def main() -> None:
     instance = generator.gen_instance(
         instance_id=f"{EXPERIMENT}_{job_id}", day=day, n_hist_sets=N_HIST_SETS
     )
-    epsilons = sample_epsilons(instance, rng)
-    het_costs = perturb_het_costs(instance, rng)
+    instance.set_graph(generator.graph, tree_terminals=TREE_TERMINALS)  # the generator spans "all"
+    sigma, travel = fixed_costs(instance)
+    het_costs = {t: s - instance.truck_fixed_cost for t, s in sigma.items()}  # routes charge F per truck
+    epsilons = {t.id: EPS_BAR for t in instance.intermediaries}
     setup_wall_time = time.perf_counter() - t0
     n_active = len({farmer.intermediary_id for farmer in instance.farmers})
     print(f"{len(instance.farmers)} farmers, {len(instance.intermediaries)} intermediaries "
@@ -187,7 +210,7 @@ def main() -> None:
     save_path = results_path / f"job_{job_id}.json.gz"
 
     job_payload = utils.JobPayload(
-        schema_version=1,
+        schema_version=2,  # 2: v2 calibration, case-study costs and eps, npm_capped, B&B benchmarks
         job_id=job_id,
         experiment_metadata={
             "experiment": EXPERIMENT,
@@ -207,10 +230,11 @@ def main() -> None:
                 "n_hist_sets": N_HIST_SETS,
                 "instance_days": INSTANCE_DAYS,
                 "hist_set_method": HIST_SET_METHOD,
-                "min_epsilon": MIN_EPSILON,
-                "max_epsilon": MAX_EPSILON,
-                "het_cost_mean": HET_COST_MEAN,
-                "het_cost_sd": HET_COST_SD,
+                "calibration_dir": str(CALIBRATION_DIR),
+                "eps_bar": EPS_BAR,
+                "fixed_cost_travel_factor": FIXED_COST_TRAVEL_FACTOR,
+                "tree_terminals": TREE_TERMINALS,
+                "truck_fixed_cost": instance.truck_fixed_cost,
                 "vrp_mode": VRP_MODE,
                 "vrp_time_limit_seconds": VRP_TIME_LIMIT_SECONDS,
                 "vrp_mip_gap": VRP_MIP_GAP,
@@ -225,6 +249,10 @@ def main() -> None:
             "replicate": replicate,
             "day": day,
             "n_farmers": len(instance.farmers),
+            "total_quantity": sum(f.quantity for f in instance.farmers),
+            "sigma": sigma,
+            "travel_cost_to_mill": travel,
+            "epsilons": epsilons,
             "n_intermediaries": len(instance.intermediaries),
             "n_active_intermediaries": n_active,
             "intermediary_seed": intermediary_seed,
