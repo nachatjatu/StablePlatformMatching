@@ -23,6 +23,13 @@
 #          --instances data/case_study_instances_v13_f2 --results results/case_study_v13_f2_frac
 #   sbatch --array=0-123%25 --job-name=frac_f2_ols experiments/fractional_pctsp/run_fractional.sbatch \
 #          --instances data/case_study_instances_v13_f2_ols --results results/case_study_v13_f2_ols_frac
+# Mill robustness (v2 multi-mill set, see run_case_study.sbatch); pass the same --mill as the main run:
+#   sbatch --array=0-123%25 --job-name=frac_main experiments/fractional_pctsp/run_fractional.sbatch \
+#          --instances data/case_study_instances_v2_mills --mill mill_main --results results/case_study_v2_mill_main_frac
+#   sbatch --array=0-123%25 --job-name=frac_alt experiments/fractional_pctsp/run_fractional.sbatch \
+#          --instances data/case_study_instances_v2_mills --mill mill_alt --results results/case_study_v2_mill_alt_frac
+#   python experiments/fractional_pctsp/check_fractional.py results/case_study_v2_mill_main_frac results/case_study_v2_mill_main
+#   python experiments/fractional_pctsp/check_fractional.py results/case_study_v2_mill_alt_frac results/case_study_v2_mill_alt
 
 # Same environment as run_case_study.sbatch
 # Gurobi licence from Sherlock's token server; the module version matches the venv's gurobipy (requirements.txt).
