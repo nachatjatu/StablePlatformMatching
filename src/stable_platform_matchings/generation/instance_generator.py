@@ -24,6 +24,8 @@ RES = 250  # spatial grid resolution (meters)
 MAX_DIST = 63000  # max. sampling distance
 
 FALLBACK_SIGMA = 5000
+SUPPORTS = ("grid", "road_nodes")
+COVERAGE_COLUMNS = ["date", "trucks_covered", "trucks_collecting", "idle_share"]  # where farmers may be placed (InstanceGenerator(support=...))
 FALLBACK_ALPHA = 0.3
 
 DEFAULT_MILL = {
@@ -79,7 +81,8 @@ class InstanceGenerator:
         self.hist_n_farmers (dict[str, list[int]]): maps each intermediary representative type to
             its historical daily farmer counts.
         self.hist_inactive_rates (pd.Series): historical per-day fraction of intermediaries that
-            were inactive, derived from `farmers_14_df`.
+            were inactive: from `coverage_csv_path` (idle among tracked intermediaries) if given,
+            else the share of all intermediaries in `farmers_14_df` with no farmers that day.
         self.hist_offsets (pd.Series): historical day offsets of pickups relative to their nominal
             periodic cycle.
 
@@ -100,6 +103,9 @@ class InstanceGenerator:
         graph_pkl_path: Path,
         alpha_json_path: Path,
         sigmas_json_path: Path,
+        support: str = "grid",
+        base_exclusion_m: float = 0.0,
+        coverage_csv_path: Path | None = None,
     ) -> None:
         """
         Initializes the instance generator.
@@ -122,7 +128,24 @@ class InstanceGenerator:
             sigmas_json_path (Path): Path to a .json file containing calibrated sigma parameter
                 values for controlling sequential clustering during farmer network generation. each
                 intermediary ID (str) is associated with a sigma value (float).
+            support (str, optional): the candidate farmer locations. "grid" (default): a regular
+                RES-metre grid over the road graph's bounding box. "road_nodes": the road graph's
+                nodes, each weighted by the road length it stands for (half the length of its
+                incident edges), so farmers lie on the road network at the points the solver snaps
+                locations to. alpha and sigmas must be calibrated on the same support.
+            base_exclusion_m (float, optional): candidate locations within this distance of any
+                generated intermediary's base get (numerically) zero probability. defaults to 0
+                (none).
+            coverage_csv_path (Path, optional): a .csv with columns `date`, `trucks_covered`,
+                `trucks_collecting`, `idle_share` (one row per historical day). If given, the daily
+                inactivity rate is drawn from `idle_share` (tracked intermediaries that collected
+                nothing) instead of the share of all intermediaries with no farmers, which counts
+                days without GPS as inactive. `trucks_collecting` must match `farmers_14_csv_path`.
         """
+        if support not in SUPPORTS:
+            raise ValueError(f"support must be one of {SUPPORTS}, got {support!r}")
+        self.support = support
+        self.base_exclusion_m = float(base_exclusion_m)
 
         # CRS transformers
         self.xy_to_ll = Transformer.from_crs(INDO_CRS, LL_CRS, always_xy=True)
@@ -135,12 +158,17 @@ class InstanceGenerator:
         self.graph, self.bbox_m = self._init_graph_and_bbox(graph_pkl_path)
 
         # create spacial grid
-        x_ax, y_ax = (
-            np.arange(self.bbox_m[0], self.bbox_m[2], RES),
-            np.arange(self.bbox_m[1], self.bbox_m[3], RES),
-        )
-        gx, gy = np.meshgrid(x_ax, y_ax, indexing="ij")
-        self.grid_coords = np.vstack([gx.ravel(), gy.ravel()])
+        if support == "grid":
+            x_ax, y_ax = (
+                np.arange(self.bbox_m[0], self.bbox_m[2], RES),
+                np.arange(self.bbox_m[1], self.bbox_m[3], RES),
+            )
+            gx, gy = np.meshgrid(x_ax, y_ax, indexing="ij")
+            self.grid_coords = np.vstack([gx.ravel(), gy.ravel()])
+            self.support_weights = np.ones(self.grid_coords.shape[1])
+        else:
+            self.grid_coords, self.support_weights = self._road_node_support()
+        self.excluded = np.zeros(self.grid_coords.shape[1], dtype=bool)  # set by gen_intermediaries
 
         # initialize KDEs
         self.intermediary_spatial_kde = self._init_intermediary_kde()
@@ -169,9 +197,20 @@ class InstanceGenerator:
         )
         self.hist_n_farmers = counts_df.groupby("intermediary_id")["count"].apply(list).to_dict()
 
-        empirical_n_intermediaries = self.farmers_14_df["intermediary_id"].nunique()
         daily_active_counts = self.farmers_14_df.groupby("date")["intermediary_id"].nunique()
-        self.hist_inactive_rates = 1.0 - daily_active_counts / empirical_n_intermediaries
+        if coverage_csv_path is None:
+            # share of all intermediaries with no farmers that day
+            empirical_n_intermediaries = self.farmers_14_df["intermediary_id"].nunique()
+            self.hist_inactive_rates = 1.0 - daily_active_counts / empirical_n_intermediaries
+        else:
+            # share of the tracked intermediaries that collected nothing that day (days without GPS
+            # are missing data, not inactivity); the collecting counts must match the farmer data
+            coverage = pd.read_csv(coverage_csv_path, dtype={"date": str}).set_index("date")
+            active = daily_active_counts.copy()
+            active.index = active.index.astype(str)
+            if not coverage["trucks_collecting"].sort_index().equals(active.sort_index()):
+                raise ValueError("coverage_csv_path: trucks_collecting does not match farmers_14_csv_path")
+            self.hist_inactive_rates = coverage["idle_share"].astype(float)
 
         self.hist_offsets = self._init_hist_offsets()
 
@@ -238,6 +277,36 @@ class InstanceGenerator:
             }
 
         self.intermediaries = intermediaries
+        self.excluded = self.exclusion_mask([d["xy"] for d in intermediaries.values()])
+
+    def exclusion_mask(self, base_xys: list) -> npt.NDArray[np.bool_]:
+        """Candidate locations within base_exclusion_m of any of the given bases (local CRS)."""
+        if self.base_exclusion_m <= 0 or len(base_xys) == 0:
+            return np.zeros(self.grid_coords.shape[1], dtype=bool)
+        from scipy.spatial import cKDTree
+        dist, _ = cKDTree(np.asarray(base_xys, dtype=float).reshape(-1, 2)).query(self.grid_coords.T)
+        return dist <= self.base_exclusion_m
+
+    def _road_node_support(self) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
+        """Road-graph nodes in local CRS (2, n) and the road length (m) each stands for."""
+        G = self.graph.graph
+        nodes = list(G.nodes)
+        lon = np.array([G.nodes[n]["lon"] if "lon" in G.nodes[n] else np.nan for n in nodes], dtype=float)
+        if np.isnan(lon).any():  # projected graph: transform the node coordinates
+            to_local = Transformer.from_crs(G.graph["crs"], INDO_CRS, always_xy=True)
+            x, y = to_local.transform(np.array([G.nodes[n]["x"] for n in nodes], dtype=float),
+                                      np.array([G.nodes[n]["y"] for n in nodes], dtype=float))
+        else:
+            lat = np.array([G.nodes[n]["lat"] for n in nodes], dtype=float)
+            x, y = self.ll_to_xy.transform(lon, lat)
+        length = dict.fromkeys(nodes, 0.0)
+        for u, v, data in G.edges(data=True):
+            half = 0.5 * float(data.get("length", 0.0))
+            length[u] += half
+            length[v] += half
+        weights = np.array([length[n] for n in nodes], dtype=float)
+        keep = weights > 0
+        return np.vstack([np.asarray(x)[keep], np.asarray(y)[keep]]), weights[keep]
 
     def gen_farmer_xys(
         self,
@@ -727,7 +796,8 @@ class InstanceGenerator:
         self, 
         intermediary_xy: tuple[float, float], 
         intermediary_type: str, 
-        alpha: float
+        alpha: float,
+        excluded: npt.NDArray[np.bool_] | None = None,
     ) -> npt.NDArray[np.float64]:
         """
         Constructs a base farmer location probability density for an intermediary,
@@ -738,6 +808,8 @@ class InstanceGenerator:
             intermediary_xy (tuple[float, float]): the intermediary's location in local CRS.
             intermediary_type (str): the intermediary's representative type ID.
             alpha (float): weighting parameter.
+            excluded (np.ndarray, optional): candidate locations given zero distance density
+                (default: self.excluded, the locations near the generated bases).
 
         Returns:
             npt.NDArray[np.float64]: a vertically stacked array of log probabilities corresponding
@@ -754,6 +826,9 @@ class InstanceGenerator:
         min_radius = RES / 2
         radius_correction = np.maximum(dists, min_radius)
         p_dist_grid = p_dist_raw / radius_correction
+        # per unit of support: road length on road nodes (1 on the grid); none near bases
+        p_dist_grid = p_dist_grid * self.support_weights
+        p_dist_grid[self.excluded if excluded is None else excluded] = 0.0
         p_dist_grid = p_dist_grid / (p_dist_grid.sum() + TOL)  # normalize
 
         # get farmer spatial prior over same grid support

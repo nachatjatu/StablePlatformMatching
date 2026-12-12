@@ -1,3 +1,4 @@
+import time
 from itertools import combinations
 
 import numpy as np
@@ -31,6 +32,10 @@ def solve_npm(
             optimizer.epsilons[intermediary.id],
         )
         for intermediary in optimizer.instance.intermediaries
+        # restrictions passed to Optimizer.solve: forced-in intermediaries start in P, forced-out
+        # ones are never added (they stay in the market as potential deviators)
+        if intermediary.id not in optimizer.state.root_forced_match
+        and intermediary.id not in optimizer.state.root_forced_unmatch
     ]
 
     def sort_key(item):
@@ -45,7 +50,7 @@ def solve_npm(
     network_priority_order = [item[0] for item in sorted(network_priorities, key=sort_key)]
 
     # initialize solver
-    P = set()
+    P = set(optimizer.state.root_forced_match)
     pricing_cache = {}
     U_0, C_0 = float("inf"), float("inf")
     optimizer.state.instance_summary.termination = "complete"
@@ -64,8 +69,8 @@ def solve_npm(
 
             # get forced min. cost. matching
             branch = Branch(
-                forced_match = P,
-                forced_unmatch = set()
+                forced_match = set(P),
+                forced_unmatch = set(optimizer.state.root_forced_unmatch)
             )
             if not optimizer.initialize_branch(branch):
                 break
@@ -167,6 +172,20 @@ def solve_npm(
     )
 
 
+def is_root(optimizer: OptimizerProtocol, branch: Branch) -> bool:
+    """The branch is the search's root: exactly the restrictions passed to Optimizer.solve."""
+    return (set(branch.forced_match) == set(optimizer.state.root_forced_match)
+            and set(branch.forced_unmatch) == set(optimizer.state.root_forced_unmatch))
+
+
+def record_efficient_time(optimizer: OptimizerProtocol) -> None:
+    """Record the search time so far as the efficient-matching heuristic's time (call right
+    after the root's forced-lower-bound solve)."""
+    summary = optimizer.state.instance_summary
+    summary.efficient_wall_time = time.perf_counter() - optimizer.state.search_start
+    summary.efficient_cpu_time = time.process_time() - optimizer.state.search_start_cpu
+
+
 def solve_efficient(optimizer: OptimizerProtocol) -> None:
     """
     The efficient-matching heuristic (§4.3): fix the matching to a minimum-cost matching and
@@ -192,6 +211,7 @@ def solve_efficient(optimizer: OptimizerProtocol) -> None:
         return
     finally:
         optimizer.state.interruptible = False
+    record_efficient_time(optimizer)
     optimizer.state.instance_summary.forced_lower_bound = result.platform_profit
     optimizer.state.instance_summary.efficient_set = sorted(root_branch.min_cost_set)
     optimizer.state.instance_summary.efficient_cost = root_branch.min_cost
@@ -592,8 +612,11 @@ def solve_branch_paper_bnb(
     optimizer.output.metric("Objective", forced_lb_result.platform_profit)
     optimizer.output.collection("Minimum-cost set", sorted(branch.min_cost_set))
 
-    # update lower bound if evaluating root
-    if not branch.forced_match and not branch.forced_unmatch:
+    # update lower bound if evaluating root. The root is the first node, and the steps so far
+    # (initialize_branch, the forced-lower-bound solve) are exactly the `efficient` strategy,
+    # so the search time so far is the efficient-matching heuristic's time
+    if is_root(optimizer, branch):
+        record_efficient_time(optimizer)
         optimizer.state.instance_summary.forced_lower_bound = forced_lb_result.platform_profit
         optimizer.state.instance_summary.efficient_set = sorted(branch.min_cost_set)
         optimizer.state.instance_summary.efficient_cost = branch.min_cost
@@ -635,7 +658,7 @@ def solve_branch_paper_bnb(
     optimizer.output.collection("Minimum-cost set", sorted(branch.min_cost_set))
 
     # update upper bound if evaluating root
-    if not branch.forced_match and not branch.forced_unmatch:
+    if is_root(optimizer, branch):
         optimizer.state.instance_summary.forced_upper_bound = forced_ub_result.platform_profit
 
     # prune branch early if upper bound cannot beat existing integer solution.
@@ -652,7 +675,7 @@ def solve_branch_paper_bnb(
             indent=1,
         )
 
-        if not branch.forced_match and not branch.forced_unmatch:
+        if is_root(optimizer, branch):
             previous_lb = optimizer.state.best_lb
             previous_ub = optimizer.state.best_ub
 
@@ -955,7 +978,7 @@ def solve_branch_lagrangian_bnp(
     optimizer.output.collection("Minimum-cost set", sorted(branch.min_cost_set))
 
     # update lower bound if evaluating root
-    if not branch.forced_match and not branch.forced_unmatch:
+    if is_root(optimizer, branch):
         optimizer.state.instance_summary.forced_lower_bound = forced_lb_result.platform_profit
 
     # update global lower bound if forced lower bound is tighter

@@ -31,7 +31,8 @@ class GurobiVRPSolver:
         """
         self.instance = instance
         self.verbose = verbose
-        # one diagnostics record per solve: status, achieved gap, bound, runtime
+        # one diagnostics record per solve: status, achieved gap, bound, runtime, and the
+        # solution's routes (farmer ids, tons, cost per truck)
         self.solve_log: list[dict[str, object]] = []
 
     def solve(
@@ -236,6 +237,13 @@ class GurobiVRPSolver:
 
         matching = Matching(self.instance, routes)
         alt_cost = matching.cost
+        # keep the solution with its diagnostics: when the solve is time-limited (not proven
+        # optimal) these are the incumbent routes every routing cost is computed from
+        self.solve_log[-1]["routes"] = [
+            {"farmers": [farmer.id for farmer in route.farmers],
+             "tons": float(route.total_quantity), "cost": float(route.cost)}
+            for route in routes
+        ]
 
         # check that the objective matches the cost of the extracted routes
         # Gurobi's integrality tolerance (1e-5) times large coefficients (e.g. the truck

@@ -192,7 +192,9 @@ class Optimizer:
         include / exclude those intermediaries (the root branch's restrictions), e.g. to
         compute the best profit with a given intermediary matched or unmatched. They are
         supported by the branch-and-bound strategies (`paper_bnb`, `paper_bnb_random`,
-        `paper_bnb_random_v2`).
+        `paper_bnb_random_v2`), `efficient` and the npm strategies (which never add a forced-out
+        intermediary and start from the forced-in ones). Forced-out intermediaries stay in the
+        market: their deviations still constrain the payments.
 
         Args:
             options (SolverOptions): solver strategy and policy switches.
@@ -221,8 +223,9 @@ class Optimizer:
                 "Intermediaries both forced matched and unmatched: "
                 f"{sorted(forced_match & forced_unmatch)}"
             )
-        bnb_strategies = {"paper_bnb", "paper_bnb_random", "paper_bnb_random_v2"}
-        if (forced_match or forced_unmatch) and options.strategy not in bnb_strategies:
+        restrictable = {"paper_bnb", "paper_bnb_random", "paper_bnb_random_v2", "efficient",
+                        "npm_capped", "npm_uncapped"}
+        if (forced_match or forced_unmatch) and options.strategy not in restrictable:
             raise ValueError(
                 f"Forced restrictions are not supported by strategy {options.strategy!r}"
             )
@@ -272,7 +275,7 @@ class Optimizer:
 
         # search clock: time_limit_reached() and the search_* times measure from here
         state.search_start = time.perf_counter()
-        search_start_cpu = time.process_time()
+        search_start_cpu = state.search_start_cpu = time.process_time()
 
         # solve using specified search strategy
         if self.options.strategy == "lagrangian_bnp":

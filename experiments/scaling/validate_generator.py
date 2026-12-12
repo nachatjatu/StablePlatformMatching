@@ -1,6 +1,6 @@
 """Compare generated instance days with the v2 case-study days the generator is calibrated on.
 
-For each T in T_VALUES, generates N sets of intermediaries and calendars as exp_18 does (two
+For each T in T_VALUES, generates N sets of intermediaries and calendars as make_scaling_instances.py does (two
 14-day cycles; the instance days are the second cycle) and pools every instance day: farmers and
 tons per active intermediary-day, tons per farmer, share of intermediaries active, farmers per
 day, and farmer-intermediary distance. T = 14 is the like-for-like comparison with the v2 days.
@@ -17,9 +17,8 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import exp_18 as cfg  # noqa: E402  the experiment's paths and calendar constants
+import make_scaling_instances as cfg  # noqa: E402  the experiment's paths and calendar constants
 
-from stable_platform_matchings import InstanceGenerator  # noqa: E402
 
 T_VALUES = [14, 30, 75, 150]
 SEED = 20261211
@@ -47,17 +46,39 @@ def summarize(farmers: pd.DataFrame, days: list, n_int: int) -> dict:
     }
 
 
+def sample_set(task: tuple[int, int, int]) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """One generated set for the validation notebook: (k, T, seed) -> every day of the last cycle.
+
+    T intermediaries and a calendar as make_scaling_instances.py generates them, with seeds spawned from
+    `seed` (independent of the scaling instances). Returns the farmers (day, iid, q, lat, lon) and the
+    intermediaries (iid, type, base x/y in the generator's CRS, lat/lon); ids are prefixed with k.
+    Module level, so a process pool can run it.
+    """
+    k, T, seed = task
+    gen = cfg._generator()
+    s_int, s_cal = (int(c.generate_state(1, dtype=np.uint32)[0]) for c in np.random.SeedSequence([seed, k]).spawn(2))
+    gen.gen_intermediaries(n_intermediaries=T, seed=s_int)
+    gen.gen_calendar(n_cycles=cfg.N_CYCLES, cycle_length=cfg.CYCLE_LENGTH, seed=s_cal)
+    cal = gen.calendar_df[gen.calendar_df.day.isin(cfg.INSTANCE_DAYS)]
+    farmers = pd.DataFrame({"day": [f"{k}_{d}" for d in cal.day], "iid": [f"{k}_{t}" for t in cal.intermediary_id],
+                            "q": cal.scaled_quantity.to_numpy(float), "lat": cal.farmer_lat.to_numpy(float),
+                            "lon": cal.farmer_lon.to_numpy(float)})
+    bases = pd.DataFrame([{"set": k, "iid": f"{k}_{t}", "type": str(d["type"]), "bx": float(d["xy"][0]),
+                           "by": float(d["xy"][1]), "lat": float(d["ll"][0]), "lon": float(d["ll"][1])}
+                          for t, d in gen.intermediaries.items()])
+    return farmers, bases
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--sets", type=int, default=10)
     parser.add_argument("--out", type=Path, default=Path("results/generator_v2_validation.csv"))
     args = parser.parse_args()
 
-    obs = pd.read_csv(cfg.FARMERS_FULL_CSV_PATH).rename(columns={"intermediary_id": "iid"})
+    obs = pd.read_csv(cfg.FARMERS_CSV_PATH).rename(columns={"intermediary_id": "iid"})
     cols = {"v2 observed (14)": summarize(obs, sorted(obs.date.unique()), 14)}
 
-    gen = InstanceGenerator(cfg.FARMERS_FULL_CSV_PATH, cfg.FARMERS_14_CSV_PATH, cfg.INTERMEDIARIES_CSV_PATH,
-                            cfg.GRAPH_PKL_PATH, cfg.ALPHA_JSON_PATH, cfg.SIGMAS_JSON_PATH)
+    gen = cfg._generator()  # the builder's generator (support, base exclusion, inactivity)
     ss = np.random.SeedSequence(SEED)
     for T in T_VALUES:
         frames, days = [], []

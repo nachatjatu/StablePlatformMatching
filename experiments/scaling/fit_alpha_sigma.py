@@ -5,13 +5,20 @@ data/precomputed_{alpha,sigmas}.json), with the base prior of the package genera
     log p_base = log p_dist (the intermediary's distance KDE, per grid cell) + alpha log p_spatial
     farmer k of a truck-day is drawn from p_base x (mean Gaussian kernel of width sigma around the
     day's earlier farmers), as in InstanceGenerator.gen_farmer_xys
-The likelihood is that of every v2 truck-day's farmers in file order, on the generator's 250 m
-grid. For each alpha, each intermediary's sigma maximises its own likelihood (bounded search on
-log sigma in [500, 100000] m); alpha minimises the sum (profile likelihood, bounded search).
+The likelihood is that of every v2 truck-day's farmers in file order, on the generator's support:
+--support grid (the 250 m grid; each farmer at its nearest cell) or road_nodes (the road-graph
+nodes weighted by road length; each farmer at its nearest node, as the solver snaps it), with the
+candidate locations within --base-exclusion-m of any of the 14 bases excluded. Every observed farmer
+is more than 200 m from every base (the case study drops stops within 200 m of a base), but snapping
+can move one onto an excluded node; each farmer is therefore placed at its nearest candidate
+location that is not excluded. For
+each alpha, each intermediary's sigma maximises its own likelihood (bounded search on log sigma in
+[500, 100000] m); alpha minimises the sum (profile likelihood, bounded search).
 
-Writes data/generator_v2/alpha.json, sigmas.json and fit_log.json.
+Writes alpha.json, sigmas.json and fit_log.json to --out (default: make_scaling_instances.FIT_DIR,
+with its SUPPORT and BASE_EXCLUSION_M as the defaults).
 
-    python experiments/scaling/fit_alpha_sigma.py [--workers 8]
+    python experiments/scaling/fit_alpha_sigma.py [--workers 8] [--support road_nodes] [--base-exclusion-m 180] [--out DIR]
 """
 from __future__ import annotations
 
@@ -21,11 +28,17 @@ import time
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
+import sys
+
 import numpy as np
 from scipy.optimize import minimize_scalar
+from scipy.spatial import cKDTree
 from scipy.special import logsumexp
 
 from stable_platform_matchings import InstanceGenerator
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import make_scaling_instances as msi  # noqa: E402  the support, exclusion and fit directory the instances use
 
 DATA = Path("data/generator_v2")
 GRAPH = Path("data/graph_0-14960_00_new.pickle")
@@ -69,31 +82,43 @@ def fit_sigma(args: tuple[str, np.ndarray, list[np.ndarray]]) -> tuple[str, floa
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--workers", type=int, default=8)
-    workers = parser.parse_args().workers
+    parser.add_argument("--support", default=msi.SUPPORT, choices=["grid", "road_nodes"])
+    parser.add_argument("--base-exclusion-m", type=float, default=msi.BASE_EXCLUSION_M)
+    parser.add_argument("--out", type=Path, default=msi.FIT_DIR)
+    args = parser.parse_args()
+    workers, out = args.workers, args.out
 
     # alpha/sigma files are required by the constructor but unused here
     gen = InstanceGenerator(DATA / "farmers.csv", DATA / "farmers.csv", DATA / "intermediaries.csv",
-                            GRAPH, Path("data/precomputed_alpha.json"), Path("data/precomputed_sigmas.json"))
+                            GRAPH, Path("data/precomputed_alpha.json"), Path("data/precomputed_sigmas.json"),
+                            support=args.support, base_exclusion_m=args.base_exclusion_m)
     grid = np.ascontiguousarray(gen.grid_coords.T)
     df = gen.farmers_full_df
-    xy = df[["farmer_x", "farmer_y"]].to_numpy()
-    # nearest grid cell of each farmer (the grid is regular: snap each coordinate)
-    x_ax, y_ax = np.unique(grid[:, 0]), np.unique(grid[:, 1])
-    ix = np.clip(np.rint((xy[:, 0] - x_ax[0]) / (x_ax[1] - x_ax[0])).astype(int), 0, len(x_ax) - 1)
-    iy = np.clip(np.rint((xy[:, 1] - y_ax[0]) / (y_ax[1] - y_ax[0])).astype(int), 0, len(y_ax) - 1)
-    df = df.assign(cell=ix * len(y_ax) + iy)  # meshgrid indexing="ij", raveled
-    assert np.allclose(grid[df.cell.to_numpy()], np.c_[x_ax[ix], y_ax[iy]])
+    ints = gen.intermediaries_df.set_index("intermediary_id")
+    excluded = gen.exclusion_mask(ints[["intermediary_x", "intermediary_y"]].to_numpy(float))
+    farmer_xy = df[["farmer_x", "farmer_y"]].to_numpy()
+    base_dist, _ = cKDTree(ints[["intermediary_x", "intermediary_y"]].to_numpy(float)).query(farmer_xy)
+    if args.base_exclusion_m > 0 and (base_dist <= args.base_exclusion_m).any():
+        raise SystemExit(f"{int((base_dist <= args.base_exclusion_m).sum())} observed farmers lie within "
+                         f"{args.base_exclusion_m:g} m of a base")
+    # each farmer at its nearest candidate location (grid cell or road node) that is not excluded
+    allowed = np.flatnonzero(~excluded)
+    _, cell_nearest = cKDTree(grid).query(farmer_xy)
+    snap, k = cKDTree(grid[allowed]).query(farmer_xy)
+    df = df.assign(cell=allowed[k])
+    n_in_excluded = int(excluded[cell_nearest].sum())  # farmers whose nearest location is excluded
     days = {iid: [g.cell.to_numpy() for _, g in d.groupby("date", sort=True)]
             for iid, d in df.groupby("intermediary_id")}
-    ints = gen.intermediaries_df.set_index("intermediary_id")
     print(f"{len(df):,} farmers, {sum(map(len, days.values()))} truck-days, {len(days)} intermediaries; "
-          f"grid {len(grid):,} cells; {workers} workers", flush=True)
+          f"support {args.support}: {len(grid):,} locations, {int(excluded.sum())} excluded within "
+          f"{args.base_exclusion_m:g} m of a base ({n_in_excluded} farmers' nearest location there, placed at the nearest allowed one); snap median "
+          f"{np.median(snap):.0f} m, max {snap.max():.0f} m; {workers} workers", flush=True)
 
     log, t0 = [], time.time()
     with ProcessPoolExecutor(workers, initializer=_init_worker, initargs=(grid,)) as pool:
         def profile(alpha: float) -> tuple[float, dict[str, float]]:
             tasks = [(iid, gen._compute_log_base_grid_prior(
-                ints.loc[iid, ["intermediary_x", "intermediary_y"]].to_numpy(float), iid, alpha), d)
+                ints.loc[iid, ["intermediary_x", "intermediary_y"]].to_numpy(float), iid, alpha, excluded), d)
                 for iid, d in days.items()]
             out = list(pool.map(fit_sigma, tasks))
             total = sum(o[2] for o in out)
@@ -111,10 +136,13 @@ def main() -> None:
         else:
             best_nll, sigmas = best["nll"], best["sigmas"]
 
-    (DATA / "alpha.json").write_text(json.dumps(alpha) + "\n")
-    (DATA / "sigmas.json").write_text(json.dumps(dict(sorted(sigmas.items())), indent=2) + "\n")
-    (DATA / "fit_log.json").write_text(json.dumps({
-        "alpha": alpha, "nll": best_nll, "alpha_bounds": ALPHA_BOUNDS, "sigma_bounds": SIGMA_BOUNDS,
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "alpha.json").write_text(json.dumps(alpha) + "\n")
+    (out / "sigmas.json").write_text(json.dumps(dict(sorted(sigmas.items())), indent=2) + "\n")
+    (out / "fit_log.json").write_text(json.dumps({
+        "alpha": alpha, "nll": best_nll, "support": args.support, "base_exclusion_m": args.base_exclusion_m,
+        "n_support": len(grid), "n_excluded": int(excluded.sum()), "farmers_nearest_location_excluded": n_in_excluded,
+        "calibration_data": str(DATA), "alpha_bounds": ALPHA_BOUNDS, "sigma_bounds": SIGMA_BOUNDS,
         "xatol": XATOL, "success": bool(res.success), "evaluations": log}, indent=2) + "\n")
     print(f"alpha = {alpha:.5f}, NLL {best_nll:,.3f}; sigmas:")
     for k, v in sorted(sigmas.items()):

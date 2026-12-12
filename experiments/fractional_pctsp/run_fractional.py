@@ -19,8 +19,8 @@ whole and fractional solves do not share routes.
         [--instances data/case_study_instances_v13] [--results results/case_study_v13_frac] [--scenarios N]
         [--mill MILL_ID]   (multi-mill sets: same mill as the main run it is checked against)
 
-Output: RESULTS/<day>.json.gz with the constants, the instance (n, sigma, seed, setup) and one
-record per scenario; saved after each scenario, so a rerun resumes where it stopped.
+Output: RESULTS/<day>.json.gz with the constants, the instance (n, sigma, seed, setup, the VRP
+solves with their routes) and one record per scenario; saved after each scenario, so a rerun resumes where it stopped.
 """
 
 from __future__ import annotations
@@ -145,6 +145,9 @@ def main() -> None:
                 "routing_cost_by_truck_count": {str(k): v for k, v in
                                                 opt.routing_cost_by_truck_count.items()},
                 "setup_time": setup_time,
+                # this run's own VRP solves (diagnostics and routes): a time-limited VRP's
+                # incumbent may differ from the main run's
+                "vrp_solves": [dict(v) for v in opt.vrp_solver.solve_log],
             },
             "runs": [],
         }
