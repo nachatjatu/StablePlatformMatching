@@ -15,6 +15,13 @@
 #   sbatch --array=0-123%25 experiments/case_study/run_case_study.sbatch \
 #          --instances data/case_study_instances_v2 --results results/case_study_v2
 #   sensitivity (kappa = 1 slice of six variants, one 124-task array): experiments/case_study/run_sensitivity.sbatch
+# Mill robustness: v2 with 12 candidate mills per file (make_mill_sets.py; fingerprint b35967e740e67b38);
+# --mill picks one by id, same seeds as the v2 runs; mill_7 (the default) reproduces the v2 inputs exactly
+# (= results/case_study_v2):
+#   sbatch --array=0-123%25 --job-name=cs_main experiments/case_study/run_case_study.sbatch \
+#          --instances data/case_study_instances_v2_mills --mill mill_main --results results/case_study_v2_mill_main
+#   sbatch --array=0-123%25 --job-name=cs_alt experiments/case_study/run_case_study.sbatch \
+#          --instances data/case_study_instances_v2_mills --mill mill_alt --results results/case_study_v2_mill_alt
 # Protocol v1.3 daily instances (InstancePipeline; 124 observed days, one farmer per pickup;
 # index j = j-th file in sorted order, 0 = 2020-05-02 .. 123 = 2021-04-29; MANIFEST.json is checked):
 #   smoke test (smallest day, slowest setup):

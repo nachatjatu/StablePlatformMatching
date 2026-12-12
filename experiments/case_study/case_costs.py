@@ -64,6 +64,21 @@ def fixed_costs(instance, provenance: dict) -> dict[str, float]:
     if provenance["travel_cost_constants"] != travel_cost_constants():
         raise ValueError(f"travel costs stored with {provenance['travel_cost_constants']}, "
                          f"current constants are {travel_cost_constants()}; regenerate the instances")
+    travel = mill_travel_costs(instance, provenance)
     return {t.id: instance.truck_fixed_cost
-            + FIXED_COST_TRAVEL_FACTOR * provenance["travel_cost_to_mill"][t.id]
+            + FIXED_COST_TRAVEL_FACTOR * travel[t.id]
             + provenance["fixed_cost_noise"][t.id] for t in instance.intermediaries}
+
+
+def mill_travel_costs(instance, provenance: dict) -> dict[str, float]:
+    """
+    travel_t to the instance's mill. Multi-mill sets (make_mill_sets.py) store one table per mill in
+    provenance.travel_cost_to_mills, keyed by mill id; the loaded mill must have one (no fallback to
+    another mill's costs). Single-mill files use provenance.travel_cost_to_mill.
+    """
+    tables = provenance.get("travel_cost_to_mills")
+    if tables is None:
+        return provenance["travel_cost_to_mill"]
+    if instance.mill.id not in tables:
+        raise ValueError(f"no travel costs stored for mill {instance.mill.id!r} (have {sorted(tables)})")
+    return tables[instance.mill.id]
