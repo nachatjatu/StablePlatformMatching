@@ -9,7 +9,7 @@ minimum-cost matching.
    same routes, and are each other's duals: their objectives must agree. Checked on the root
    and on forced-match / forced-unmatch branches, with and without structured payments,
    dominance constraints and payments to unmatched intermediaries.
-2. Strategy agreement. The exact strategies (paper_bnb, paper_bnb_random, lagrangian_bnp,
+2. Strategy agreement. The exact strategies (paper_bnb, paper_bnb_random(_v2), lagrangian_bnp,
    enumeration) find the same optimal profit; the heuristics (efficient, npm_capped,
    npm_uncapped) find feasible matchings, so no more than it.
 3. The min-cost oracle considers fleets smaller than the cheapest fleet, and larger ones
@@ -116,14 +116,14 @@ def test_primal_and_dual_agree(setup, variant):
 def test_strategies_agree(setup):
     optimizer, _, epsilons, tol = setup
     profit = {}
-    for strategy in ["paper_bnb", "paper_bnb_random", "lagrangian_bnp", "enumeration",
-                     "efficient", "npm_capped", "npm_uncapped"]:
+    for strategy in ["paper_bnb", "paper_bnb_random", "paper_bnb_random_v2", "lagrangian_bnp",
+                     "enumeration", "efficient", "npm_capped", "npm_uncapped"]:
         summary = optimizer.solve(options(strategy), epsilons=epsilons)
         assert summary.termination != "time_limit", strategy
         profit[strategy] = summary.platform_solve_result.platform_profit
 
     optimum = profit["paper_bnb"]
-    for strategy in ["paper_bnb_random", "lagrangian_bnp", "enumeration"]:
+    for strategy in ["paper_bnb_random", "paper_bnb_random_v2", "lagrangian_bnp", "enumeration"]:
         assert profit[strategy] == pytest.approx(optimum, abs=tol), strategy
     for strategy in ["efficient", "npm_capped", "npm_uncapped"]:
         assert profit[strategy] <= optimum + tol, strategy

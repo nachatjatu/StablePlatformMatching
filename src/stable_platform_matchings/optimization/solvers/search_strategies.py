@@ -352,6 +352,7 @@ def solve_enumeration(
 def solve_paper_bnb(
     optimizer: OptimizerProtocol, 
     max_violation_branching: bool,
+    ignore_degeneracy: bool = False,
 ) -> None:
     """
     Conducts one solve using the paper's branch-and-bound algorithm (§3.2): one
@@ -362,6 +363,9 @@ def solve_paper_bnb(
         optimizer (OptimizerProtocol): the optimizer object, see `optimizer.py`. 
         max_violation_branching (bool): branch on the largest no-payment violation if
             True, otherwise on a random violating intermediary.
+        ignore_degeneracy (bool): read the violations from the upper-bound LP's own optimal
+            solution, without the min-intermediary-welfare re-optimization, and break ties in
+            the largest violation at random (`paper_bnb_random_v2`; see solve_branch_paper_bnb).
 
     Raises:
         RuntimeError: no primal solution found.
@@ -390,6 +394,7 @@ def solve_paper_bnb(
                     optimizer=optimizer,
                     branch=branch,
                     max_violation_branching=max_violation_branching,
+                    ignore_degeneracy=ignore_degeneracy,
                 )
             except SearchTimeLimit:
                 timed_out = True
@@ -542,6 +547,7 @@ def solve_branch_paper_bnb(
     optimizer: OptimizerProtocol, 
     branch: Branch, 
     max_violation_branching: bool, 
+    ignore_degeneracy: bool = False,
 ) -> BranchSolution:
     """
     Evaluate one branch in the solve using the branch-and-bound search strategy.
@@ -551,6 +557,13 @@ def solve_branch_paper_bnb(
         branch (Branch): the branch to be evaluated.
         max_violation_branching (bool): branch on the largest no-payment violation if
             True, otherwise on a random violating intermediary.
+        ignore_degeneracy (bool): the alternative of §3.2 "with random tie-breaking and that
+            ignores degeneracy" (`paper_bnb_random_v2`). The upper-bound LP is solved once,
+            with no re-optimization among its optimal solutions, and the violations are read
+            from the solution the LP returns; the branch is on the largest violation, ties
+            (within tol.random_branch) broken uniformly at random. Default False: the
+            violations come from the max-farmer-welfare (= min intermediary welfare, as the
+            matching is fixed) re-optimization, as in `paper_bnb` and `paper_bnb_random`.
 
     Raises:
         RuntimeError: RNG not initialized.
@@ -613,7 +626,7 @@ def solve_branch_paper_bnb(
     forced_ub_result = optimizer.solve_primal_for_branch(
         branch=branch,
         sol_type="forced_upper_bound",
-        compute_farmer_welfare=True,
+        compute_farmer_welfare=not ignore_degeneracy,
         compute_intermediary_welfare=False
     )
 
@@ -656,6 +669,33 @@ def solve_branch_paper_bnb(
             )
 
         return BranchSolution(status="stop", branch=branch)
+
+    eligible = [
+        intermediary_id for intermediary_id in optimizer.intermediary_ids
+        if intermediary_id not in branch.min_cost_set
+        and intermediary_id not in branch.forced_match
+        and intermediary_id not in branch.forced_unmatch
+    ]
+
+    if ignore_degeneracy:
+        # violations of the LP's own optimal solution (whichever vertex it returned); the
+        # largest one, ties broken at random
+        intermediary_profits = dict(forced_ub_result.primary_result.intermediary_profits)
+        if not eligible:
+            optimizer.output.status(
+                "No eligible intermediary remains for branching; closing branch"
+            )
+            return BranchSolution(status="stop", branch=branch)
+        top = max(intermediary_profits[t] for t in eligible)
+        tied = [t for t in eligible if intermediary_profits[t] >= top - optimizer.tol.random_branch]
+        branch_on = tied[int(optimizer.state.rng.integers(len(tied)))]
+        return BranchSolution(
+            status="active",
+            branch=branch,
+            branch_on=branch_on,
+            intermediary_profits=intermediary_profits,
+            upper_bound=forced_ub_result.platform_profit,
+        )
 
     # check that farmer welfare solution is present
     if (

@@ -78,7 +78,8 @@ class Optimizer:
 
     The optimizer maintains a catalogue of intermediary sets, solves primal and dual
     LPs, and handles branching decisions. ``solve`` dispatches to a search strategy:
-    the paper's branch-and-bound (``paper_bnb``, ``paper_bnb_random``), the
+    the paper's branch-and-bound (``paper_bnb``, ``paper_bnb_random``,
+    ``paper_bnb_random_v2``), the
     Lagrangian branch-and-price benchmark (``lagrangian_bnp``), the
     network-prioritized heuristic (``npm_capped``, ``npm_uncapped``), or
     ``enumeration``.
@@ -190,7 +191,8 @@ class Optimizer:
         `forced_match` and `forced_unmatch` restrict the whole search to matchings that
         include / exclude those intermediaries (the root branch's restrictions), e.g. to
         compute the best profit with a given intermediary matched or unmatched. They are
-        supported by the branch-and-bound strategies (`paper_bnb`, `paper_bnb_random`).
+        supported by the branch-and-bound strategies (`paper_bnb`, `paper_bnb_random`,
+        `paper_bnb_random_v2`).
 
         Args:
             options (SolverOptions): solver strategy and policy switches.
@@ -219,7 +221,7 @@ class Optimizer:
                 "Intermediaries both forced matched and unmatched: "
                 f"{sorted(forced_match & forced_unmatch)}"
             )
-        bnb_strategies = {"paper_bnb", "paper_bnb_random"}
+        bnb_strategies = {"paper_bnb", "paper_bnb_random", "paper_bnb_random_v2"}
         if (forced_match or forced_unmatch) and options.strategy not in bnb_strategies:
             raise ValueError(
                 f"Forced restrictions are not supported by strategy {options.strategy!r}"
@@ -277,6 +279,8 @@ class Optimizer:
             solve_lagrangian_bnp(self)
         elif self.options.strategy == "paper_bnb_random":
             solve_paper_bnb(self, max_violation_branching=False)
+        elif self.options.strategy == "paper_bnb_random_v2":
+            solve_paper_bnb(self, max_violation_branching=True, ignore_degeneracy=True)
         elif self.options.strategy == "paper_bnb":
             solve_paper_bnb(self, max_violation_branching=True)
         elif self.options.strategy == "npm_capped":

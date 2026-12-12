@@ -10,11 +10,11 @@ from ..domain.instance import Instance
 Backend = Literal["gurobi"]
 VRPMode = Literal["exact", "approximate"]
 SolverStrategy = Literal[
-    "paper_bnb", "paper_bnb_random", "lagrangian_bnp",
+    "paper_bnb", "paper_bnb_random", "paper_bnb_random_v2", "lagrangian_bnp",
     "npm_capped", "npm_uncapped", "enumeration", "efficient"
 ]
 SOLVER_STRATEGIES = frozenset({
-    "paper_bnb", "paper_bnb_random", "lagrangian_bnp",
+    "paper_bnb", "paper_bnb_random", "paper_bnb_random_v2", "lagrangian_bnp",
     "npm_capped", "npm_uncapped", "enumeration", "efficient"
 })
 

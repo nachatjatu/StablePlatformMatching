@@ -611,6 +611,15 @@ class InstanceGenerator:
 
         return RoadGraph(G), nodes_proj.total_bounds
 
+    def _farmer_key(self, by_intermediary: bool = True) -> list[str]:
+        """
+        Columns that identify one farmer across repeat pickups: its `place` if the data has one
+        (the v2 calibration data, where repeat pickups of a place are up to 50 m apart), else its
+        exact coordinates (the original data, where repeat pickups share them).
+        """
+        own = ["place"] if "place" in self.farmers_full_df.columns else ["farmer_x", "farmer_y"]
+        return ["intermediary_id", *own] if by_intermediary else own
+
     def _init_intermediary_kde(self) -> gaussian_kde:
         """Initializes Gaussian KDE for global intermediary spatial density."""
         coords = self.intermediaries_df.drop_duplicates(["intermediary_id"])[
@@ -620,7 +629,7 @@ class InstanceGenerator:
 
     def _init_farmer_kde(self) -> gaussian_kde:
         """Initializes Gaussian KDE for global farmer spatial density."""
-        coords = self.farmers_full_df.drop_duplicates(["farmer_x", "farmer_y"])[
+        coords = self.farmers_full_df.drop_duplicates(self._farmer_key(by_intermediary=False))[
             ["farmer_x", "farmer_y"]
         ].T
         return gaussian_kde(coords, bw_method=DEFAULT_KDE_BANDWIDTH_FACTOR)
@@ -635,7 +644,7 @@ class InstanceGenerator:
         """
         # get historical distances by int
         intermediary_to_dists = (
-            self.farmers_full_df.drop_duplicates(["intermediary_id", "farmer_x", "farmer_y"])
+            self.farmers_full_df.drop_duplicates(self._farmer_key())
             .groupby("intermediary_id")["distance"]
             .apply(np.array)
             .to_dict()
@@ -695,19 +704,18 @@ class InstanceGenerator:
         pickups_df = self.farmers_full_df.copy()
 
         pickups_df["date"] = pd.to_datetime(pickups_df["date"])
-        pickups_df = pickups_df.sort_values(["intermediary_id", "farmer_x", "farmer_y", "date"])
+        farmer_key = self._farmer_key()
+        pickups_df = pickups_df.sort_values([*farmer_key, "date"])
 
         # compute gaps between pickups
-        pickup_gaps = (
-            pickups_df.groupby(["intermediary_id", "farmer_x", "farmer_y"]).date.diff().dt.days
-        )
+        pickup_gaps = pickups_df.groupby(farmer_key).date.diff().dt.days
 
         # filter out excessively long pickup gaps (these represent breaks)
         pickup_gaps = pickup_gaps[(pickup_gaps > 0) & (pickup_gaps < 90)]
 
         # compute historical offsets
         hist_offsets = (
-            pickups_df.groupby(["intermediary_id", "farmer_x", "farmer_y"], group_keys=False).apply(
+            pickups_df.groupby(farmer_key, group_keys=False).apply(
                 _compute_offsets
             )
         )["delta"]

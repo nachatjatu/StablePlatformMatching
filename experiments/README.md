@@ -7,8 +7,9 @@ instance sets are copied to the cluster with rsync and checked against their `MA
 | Folder | Solve | Results dir |
 |---|---|---|
 | `case_study/` | **Main solve.** v1.3 daily instances (124 observed days x 144 scenarios), whole farmers: exact B&B plus the two NPM heuristics per scenario. `run_case_study.py` (+ `.sbatch`); checks `check_runs.py RESULTS_DIR`; tables `build_tables.py --results RESULTS_DIR`. `case_costs.py` holds sigma_t, the travel costs and the master seed (also used by InstancePipeline's solver export). | `case_study_v13` |
+| `case_study/bench_case_study.py` | **B&B benchmark.** The 124 v2 days at kappa = 1, eps_bar = 3: paper_bnb vs paper_bnb_random, paper_bnb_random_v2 and lagrangian_bnp (§3.2's speedup claims; + `.sbatch`). | `bench_v2` |
 | `fractional_pctsp/` | **Fractional solve.** The same (day, scenario) grid with fractional deviations, pro-rata payment and ambiguity charge: the lower bound Pi*_F. `run_fractional.py` (+ `.sbatch`); `check_fractional.py FRAC_DIR MAIN_DIR [--csv]` checks F1-F4 against the main run and reports the gap. `resolve.py`, `fractional_dp.py`, `pctsp_mip.py` are the fractional oracles. | `case_study_v13_frac` |
-| `scaling/` | **Scaling solve** (to be rerun). Exact B&B vs the heuristics on generated instances, T = 15..150 intermediaries (`exp_18.py` + `.sbatch`; inputs `data/farmers*.csv`, `data/intermediaries.csv`, `data/precomputed_*.json`). | `exp_18_gen` |
+| `scaling/` | **Scaling solve.** Exact B&B vs the heuristics and the B&B benchmarks on generated instances, T = 15..150 intermediaries (`exp_18.py` + `.sbatch`). The generator is calibrated on the v2 instances: `build_calibration_v2.py` writes `data/generator_v2/`, `fit_alpha_sigma.py` fits alpha and the sigmas, `validate_generator.py` compares generated and v2 days. | `exp_18_v2` |
 
 The commands for Sherlock are at the top of each `.sbatch` file.
 
@@ -16,7 +17,7 @@ The commands for Sherlock are at the top of each `.sbatch` file.
 
 - `case_study_instances_v13/` (+ `MANIFEST.json`) and `graph_0-14960_00_new.pickle`: main and fractional solves.
 - `anon_all_instances/` and `daily_instances/static.json`: InstancePipeline's solver export (anonymization check and truck bases).
-- `farmers.csv`, `farmers_14.csv`, `intermediaries.csv`, `precomputed_alpha.json`, `precomputed_sigmas.json`: scaling.
+- `generator_v2/` (farmers.csv, intermediaries.csv, alpha.json, sigmas.json, fit_log.json, SOURCE.json): the scaling generator's calibration. The older `farmers.csv`, `farmers_14.csv`, `intermediaries.csv`, `precomputed_*.json` are the original calibration (exp_18_gen).
 
 ## Archive
 
