@@ -17,6 +17,7 @@ whole and fractional solves do not share routes.
 
     python experiments/fractional_pctsp/run_fractional.py INDEX \
         [--instances data/case_study_instances_v13] [--results results/case_study_v13_frac] [--scenarios N]
+        [--mill MILL_ID]   (multi-mill sets: same mill as the main run it is checked against)
 
 Output: RESULTS/<day>.json.gz with the constants, the instance (n, sigma, seed, setup) and one
 record per scenario; saved after each scenario, so a rerun resumes where it stopped.
@@ -83,13 +84,15 @@ def main() -> None:
     ap.add_argument("--results", type=Path, default=RESULTS_DIR)
     ap.add_argument("--scenarios", type=int, default=None, help="only the first N scenarios (smoke tests)")
     ap.add_argument("--kappa1", action="store_true", help="only kappa_dev = kappa_cost = 1 (sensitivity runs)")
+    ap.add_argument("--mill", default=None,
+                    help="id of the mill of a multi-mill set (as run_case_study.py --mill); default: the file's first mill")
     args = ap.parse_args()
 
     path = cs.instance_paths(args.instances)[args.index]  # checks MANIFEST.json
     name = path.stem
     with cs.GRAPH_PATH.open("rb") as fh:
         road_graph = RoadGraph(pickle.load(fh))
-    instance, prov = cs.load_instance(path, road_graph)
+    instance, prov = cs.load_instance(path, road_graph, mill=args.mill)
     if not cs.is_daily(prov):  # v1.3 and its variants, and v2
         raise SystemExit(f"{path}: not a daily (v1.3 / v2) instance")
     n = {t: float(q) for t, q in status_quo_quantities_for_method(instance, cs.HIST_SET_METHOD).items()}
@@ -105,6 +108,10 @@ def main() -> None:
             job = json.load(fh)
         if job.get("schema_version") != SCHEMA_VERSION or job["instance"]["seed"] != seed:
             raise SystemExit(f"{save_path}: other schema or seed; use another --results directory")
+        saved_mill = job["constants"].get("mill", {}).get("id", "mill_7")  # files without it used mill_7
+        if saved_mill != instance.mill.id:
+            raise SystemExit(f"{save_path} was solved with mill {saved_mill!r}, this run uses "
+                             f"{instance.mill.id!r}: use another --results directory")
         print(f"Resuming {name}: {len(job['runs'])} scenarios already saved", flush=True)
     else:
         job = None
@@ -128,6 +135,7 @@ def main() -> None:
                 "tree_terminals": cs.TREE_TERMINALS, "protocol": prov.get("protocol"),
                 "instance_dir": str(args.instances),
                 "check_scenarios": sorted(CHECK_SCENARIOS),
+                "mill": {"id": instance.mill.id, "location": list(instance.mill.location)},
             },
             "instance": {
                 "name": name, "index": args.index, "day": prov["date"], "seed": seed,

@@ -4,7 +4,7 @@ whole-vs-fractional gap over every (day, scenario).
 
     F1  complete: 144 scenarios per day, every fractional B&B proven optimal, every VRP proven
         optimal, and every day of the main run has a fractional file (and vice versa)
-    F2  same set-up as the main run: seed, n_t, sigma_t, routing cost by truck count
+    F2  same set-up as the main run: seed, mill, n_t, sigma_t, routing cost by truck count
     F3  the whole-farmer check solves reproduce the main run's Pi*
     F4  bracket: Pi_frac <= Pi* (fractional deviations are a superset of whole ones)
 
@@ -78,6 +78,11 @@ def main() -> None:
         # F2
         if fi["seed"] != mi["seed"]:
             v["F2"].append(f"{name}: seed {fi['seed']} vs main {mi['seed']}")
+        # files without constants.mill were solved with the single v2 mill, mill_7
+        mill_f = fj["constants"].get("mill", {}).get("id", "mill_7")
+        mill_m = mj["constants"].get("mill", {}).get("id", "mill_7")
+        if mill_f != mill_m:
+            v["F2"].append(f"{name}: mill {mill_f} vs main {mill_m}")
         if not close(fi["n"], mi["n"]) or not close(fi["sigma"], mi["sigma"]):
             v["F2"].append(f"{name}: n_t or sigma_t differ from the main run")
         rc_f, rc_m = fi["routing_cost_by_truck_count"], mi["routing_cost_by_truck_count"]
