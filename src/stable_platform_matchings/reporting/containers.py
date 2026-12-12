@@ -217,6 +217,12 @@ class InstanceSummary:
     # and its transport cost (routing plus fixed costs)
     efficient_set: list[str] | None = None
     efficient_cost: float | None = None
+    # wall-clock and process CPU seconds from the start of the search until the efficient
+    # matching's payments are optimized: set by `efficient` and, at the root, by the paper_bnb
+    # strategies, whose root starts with exactly that solve. The time an `efficient` run of
+    # the same instance would take, without running it separately.
+    efficient_wall_time: float | None = None
+    efficient_cpu_time: float | None = None
     # npm strategies: the step k (number of intermediaries forced in, in priority order) whose
     # candidate is the returned solution; k = 0 is the efficient-matching candidate
     npm_k: int | None = None
@@ -272,6 +278,8 @@ class InstanceSummary:
             "forced_upper_bound": self.forced_upper_bound,
             "efficient_set": self.efficient_set,
             "efficient_cost": self.efficient_cost,
+            "efficient_wall_time": self.efficient_wall_time,
+            "efficient_cpu_time": self.efficient_cpu_time,
             "npm_k": self.npm_k,
             "vrp_solves": [dict(record) for record in self.vrp_solves],
             "lp_fallbacks": [dict(record) for record in self.lp_fallbacks],

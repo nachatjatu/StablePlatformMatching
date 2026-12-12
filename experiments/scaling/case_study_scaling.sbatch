@@ -1,12 +1,13 @@
 #!/bin/bash
-#SBATCH --job-name=exp_18_v2
+#SBATCH --job-name=case_study_scaling
 #SBATCH --array=0-99
-#SBATCH --time=46:00:00
+#SBATCH --time=34:00:00
 #SBATCH --mem=24G
 #SBATCH --cpus-per-task=4
-#SBATCH --output=logs/exp_18_v2/out/%x_%A_%a.out
-#SBATCH --error=logs/exp_18_v2/err/%x_%A_%a.err
-# --time: worst case is ~43 h (VRP 1 h + 7 methods x 6 h, the heuristics far less); directives must stay contiguous
+#SBATCH --output=logs/case_study_scaling/out/%x_%A_%a.out
+#SBATCH --error=logs/case_study_scaling/err/%x_%A_%a.err
+# instances: data/scaling_instances_v2 (make_scaling_instances.py; rsync, data/ is not in git)
+# --time: worst case is ~33 h (VRP 1 h + 4 methods x 8 h, npm_capped far less); directives must stay contiguous
 
 # Load required modules
 # Gurobi licence from Sherlock's token server; the module version matches the venv's gurobipy (requirements.txt).
@@ -41,5 +42,5 @@ export PYTHONUNBUFFERED=1
 # fixed string hashing: set/dict iteration order (and so LP row order) repeats across runs
 export PYTHONHASHSEED=0
 
-# Run experiment for this array index
-python3 experiments/scaling/exp_18.py $SLURM_ARRAY_TASK_ID
+# Run experiment for this array index; extra arguments (e.g. --mill mill_alt) are passed through
+python3 experiments/scaling/case_study_scaling.py $SLURM_ARRAY_TASK_ID "$@"

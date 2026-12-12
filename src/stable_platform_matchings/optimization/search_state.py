@@ -45,6 +45,7 @@ class SearchState:
         time_usage: time spent in parts of the primal solve (seconds).
         lp_fallbacks: LP solves that needed fallback settings (`Optimizer._optimize_lp`).
         search_start: perf_counter at the start of the search (the time-limit clock).
+        search_start_cpu: process_time at the start of the search.
         interruptible: set by the search strategies around node solves that may be
             abandoned; while True, the primal and dual raise SearchTimeLimit once the
             time limit is reached.
@@ -71,6 +72,7 @@ class SearchState:
     time_usage: dict[str, float] = field(default_factory=_zero_time_usage)
     lp_fallbacks: list[dict[str, object]] = field(default_factory=list)
     search_start: float = 0.0
+    search_start_cpu: float = 0.0
     interruptible: bool = False
 
     def set_incumbent(

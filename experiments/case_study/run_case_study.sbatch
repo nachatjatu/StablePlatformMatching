@@ -22,6 +22,14 @@
 #          --instances data/case_study_instances_v2_mills --mill mill_main --results results/case_study_v2_mill_main
 #   sbatch --array=0-123%25 --job-name=cs_alt experiments/case_study/run_case_study.sbatch \
 #          --instances data/case_study_instances_v2_mills --mill mill_alt --results results/case_study_v2_mill_alt
+# Restrictions to the day's active trucks at mill_main (--restrict match | match_stability | drop), with both
+# active sets (--active covered: complete GPS, needs data/case_study_v2_coverage.json; --active collecting:
+# trucks with farmers); see run_case_study.py and RUNS_2026-12.md:
+#   for A in covered collecting; do for R in match match_stability drop; do
+#     sbatch --array=0-123%25 --time=03:00:00 --job-name=cs_${R}_${A} experiments/case_study/run_case_study.sbatch \
+#            --instances data/case_study_instances_v2_mills --mill mill_main --restrict $R --active $A \
+#            --results results/case_study_v2_mill_main_${R}_${A}
+#   done; done
 # Protocol v1.3 daily instances (InstancePipeline; 124 observed days, one farmer per pickup;
 # index j = j-th file in sorted order, 0 = 2020-05-02 .. 123 = 2021-04-29; MANIFEST.json is checked):
 #   smoke test (smallest day, slowest setup):

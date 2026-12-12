@@ -61,8 +61,12 @@ def main() -> None:
         setup.append(inst["setup_time"])
         if job["n_runs"] != expect:
             violations["incomplete"].append(f"{name}: {job['n_runs']} of {expect} scenarios")
-        if not all(v.get("proven_optimal") for v in inst["vrp_solves"]):
-            violations["C6"].append(f"{name}: a VRP solve not proven optimal")
+        unproven = [v for v in inst["vrp_solves"] if not v.get("proven_optimal")]
+        if unproven:
+            # runs since Dec 2026 keep each VRP's routes (the incumbent if time-limited)
+            saved = "routes saved" if all("routes" in v for v in unproven) else "routes not saved (older run)"
+            gaps = ", ".join(f"{v['achieved_mip_gap']:.2%}" for v in unproven if v.get("achieved_mip_gap") is not None)
+            violations["C6"].append(f"{name}: {len(unproven)} VRP solve(s) not proven optimal (gap {gaps}; {saved})")
         for r in job["runs"]:
             n_runs += 1
             s = r["scenario"]

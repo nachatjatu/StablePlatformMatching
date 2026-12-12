@@ -43,6 +43,37 @@ for each of its scenarios (same eps_t, sigma_t, seed; checked against the stored
 write the file with "npm_capped" added and schema 2 to the results directory. Everything else
 in the file is copied unchanged. Rerunning resumes.
 Results: results/case_study/{instance}.json.gz, saved after every scenario; rerunning resumes.
+
+--restrict (v2 days; data/case_study_v2_coverage.json, build_coverage.py): covered trucks = complete GPS
+that day, not left out by S5 (every truck with farmers is covered). n_t, eps_t and sigma_t(kappa_cost)
+are those of the full instance (all 14 trucks), except in drop.
+    none            (default) the main run: any truck may be matched, stability against all 14
+    match           only covered trucks may be matched; stability against all 14 (uncovered trucks
+                    are forced out at the root of every method but still poach, with eps_t)
+    match_stability only covered trucks may be matched, and stability only against covered trucks.
+                    Implemented by giving the solver only the covered trucks: an uncovered truck has no
+                    farmers, cannot be matched and has no deviation constraint, so it has no other role
+                    in the model, and its eps_t and sigma_t are dropped only after they are computed on
+                    all 14. The one place it could matter is the VRP fleet (at most one truck per
+                    intermediary); instance.fleet_bound_binding records whether the cheapest fleet
+                    reached that bound.
+    drop            the covered trucks are the whole market: the uncovered ones are removed before
+                    anything is computed, so the spreads are over covered trucks only (n_bar in eps_t,
+                    sigma_bar in sigma_t(kappa_cost)). Identical to match_stability at
+                    kappa_dev = kappa_cost = 1; the two differ only in the kappa != 1 spreads.
+                    fleet_bound_binding as above.
+
+--spread-base {all, covered, collecting}: the trucks the mean-preserving spreads average over (n_bar and
+the eps_bar mean in eps_t; sigma_bar in sigma_t(kappa_cost)). a, n_bar and sigma_bar are fitted on that
+set and the same formulas are applied to every truck in the market (e.g. with collecting, a parked truck
+gets eps_t = max(0, a - (kappa_dev - 1) n_bar)). Default all; covered with --restrict drop (all is then
+impossible). Any base works with any --restrict. At kappa_dev = kappa_cost = 1 the base does not matter.
+Recorded in constants.spread_base; a results folder solved with another base is not resumed.
+
+--active {covered, collecting}: the trucks --restrict treats as active that day (above, "covered" stands
+for this set). covered (default): complete GPS, not left out by S5. collecting: trucks with farmers in the
+instance (a subset of covered; no coverage file needed). Under drop the default spread base follows it.
+Recorded in constants.active and instance.active.
 """
 
 from __future__ import annotations
@@ -88,6 +119,19 @@ TREE_TERMINALS = "farmers"
 # --mill: id of the mill of a multi-mill instance set (make_mill_sets.py) to solve with; None = the file's
 # first mill (mill_7, the v2 mill). Recorded in every result file (constants.mill: id and location).
 MILL = None
+# --restrict: none | match | match_stability (module docstring)
+RESTRICT = "none"
+RESTRICTS = ("none", "match", "match_stability", "drop")
+COVERAGE_PATH = Path("data/case_study_v2_coverage.json")
+# --spread-base: the trucks the mean-preserving spreads average over (n_bar and the eps_bar mean in
+# eps_t, sigma_bar in sigma_t(kappa_cost)); a, n_bar and sigma_bar are fitted on them and applied to
+# every truck in the market. all (default) | covered | collecting (trucks with farmers that day).
+SPREAD_BASE = "all"
+# --active: which trucks --restrict treats as active that day. covered (default; complete GPS, not left
+# out by S5: data/case_study_v2_coverage.json) | collecting (trucks with farmers that day; no file needed)
+ACTIVE = "covered"
+ACTIVES = ("covered", "collecting")
+SPREAD_BASES = ("all", "covered", "collecting")
 
 EPS_BARS = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]
 KAPPA_DEVS = [0.5, 1.0, 1.5, 2.0]
@@ -112,9 +156,19 @@ EPS_SNAP_TOL = 1e-9  # bisection residue on eps_t that belong at 0 (else eta is 
 
 # ---------------------------------------------------------------------------------- scenarios
 
-def ambiguity_levels(n: dict[str, float], eps_bar: float, kappa_dev: float
-                     ) -> tuple[dict[str, float], float, int]:
-    """eps_t of (1), the shift a, and the number of eps_t at zero."""
+def ambiguity_levels(n: dict[str, float], eps_bar: float, kappa_dev: float,
+                     base: set[str] | None = None) -> tuple[dict[str, float], float, int]:
+    """eps_t of (1), the shift a, and the number of eps_t at zero.
+
+    base (--spread-base): the trucks over which n_bar is taken and eps_t averages eps_bar; None = all
+    of n. a and n_bar are fitted on the base and the same line is applied to every truck in n."""
+    if base is not None:
+        n_base = {t: n[t] for t in n if t in base}
+        eps_b, a, _ = ambiguity_levels(n_base, eps_bar, kappa_dev)
+        n_bar = float(np.mean(list(n_base.values())))
+        eps = {t: (eps_b[t] if t in eps_b else max(0.0, a + (kappa_dev - 1.0) * (n[t] - n_bar))) for t in n}
+        eps = {t: (0.0 if e < EPS_SNAP_TOL else float(e)) for t, e in eps.items()}
+        return eps, a, sum(e == 0.0 for e in eps.values())
     ids = list(n)
     b = (kappa_dev - 1.0) * (np.array([n[t] for t in ids]) - np.mean([n[t] for t in ids]))
     if eps_bar + b.min() >= 0.0:
@@ -133,9 +187,11 @@ def ambiguity_levels(n: dict[str, float], eps_bar: float, kappa_dev: float
     return {t: float(e) for t, e in zip(ids, eps)}, float(a), int((eps == 0.0).sum())
 
 
-def spread_costs(sigma: dict[str, float], kappa_cost: float) -> dict[str, float]:
-    """sigma_t(kappa_cost) of (2); raises on a nonpositive cost (the protocol says stop)."""
-    bar = float(np.mean(list(sigma.values())))
+def spread_costs(sigma: dict[str, float], kappa_cost: float,
+                 base: set[str] | None = None) -> dict[str, float]:
+    """sigma_t(kappa_cost) of (2); raises on a nonpositive cost (the protocol says stop).
+    base (--spread-base): the trucks over which sigma_bar is taken; None = all of sigma."""
+    bar = float(np.mean([v for t, v in sigma.items() if base is None or t in base]))
     out = {t: bar + kappa_cost * (s - bar) for t, s in sigma.items()}
     bad = {t: s for t, s in out.items() if s <= 0.0}
     if bad:
@@ -165,11 +221,14 @@ def instance_paths(directory: Path) -> list[Path]:
     return paths
 
 
-def load_instance(path: Path, road_graph: RoadGraph | None, mill: str | None = None) -> tuple[Instance, dict]:
+def load_instance(path: Path, road_graph: RoadGraph | None, mill: str | None = None,
+                  keep_intermediaries: set[str] | None = None) -> tuple[Instance, dict]:
     """
     mill (default: the global MILL, set by --mill): the id of the file's mill to use (multi-mill sets
     from make_mill_sets.py: mill_7, mill_main, mill_alt). None = the file's first mill (the only one in
     single-mill files; the v2 mill, mill_7, in the multi-mill sets).
+    keep_intermediaries: only these intermediaries (--restrict match_stability); each must have every
+    farmer it owns in the file kept, i.e. no farmer may belong to a dropped intermediary.
     """
     mill = MILL if mill is None else mill
     with path.open() as file:
@@ -182,7 +241,18 @@ def load_instance(path: Path, road_graph: RoadGraph | None, mill: str | None = N
         if chosen is None:
             raise SystemExit(f"{path.name}: no mill {mill!r} (mills {[m['mill_id'] for m in mills]})")
     Instance.MILL_LOC = list(chosen["location"])  # Instance.from_yaml picks the mill by location
-    instance = Instance.from_yaml(path)
+    if keep_intermediaries is None:
+        instance = Instance.from_yaml(path)
+    else:
+        ids = {t["intermediary_id"] for t in data["intermediaries"]}
+        if not keep_intermediaries <= ids:
+            raise SystemExit(f"{path.name}: unknown intermediaries {sorted(keep_intermediaries - ids)}")
+        owners = {f["intermediary_id"] for f in data["farmers"]}
+        if not owners <= keep_intermediaries:
+            raise SystemExit(f"{path.name}: farmers of dropped intermediaries {sorted(owners - keep_intermediaries)}")
+        data["intermediaries"] = [t for t in data["intermediaries"] if t["intermediary_id"] in keep_intermediaries]
+        instance = Instance.from_dict(data)
+        instance.source = str(path.with_suffix(""))
     assert instance.mill.id == chosen["mill_id"], (instance.mill.id, chosen["mill_id"])
     if road_graph is not None:
         instance.set_graph(road_graph, tree_terminals=TREE_TERMINALS)
@@ -286,15 +356,21 @@ def relationships(instance: Instance, matched: list[str] | None, routes) -> dict
 
 def run_scenario(optimizer: Optimizer, instance: Instance, n: dict[str, float],
                  sigma: dict[str, float], scenario: tuple[float, float, float], seed: int,
-                 fruit_value: float) -> dict[str, Any]:
+                 fruit_value: float, forced_unmatch: frozenset[str] = frozenset(),
+                 spread_base: set[str] | None = None) -> dict[str, Any]:
+    """n and sigma are the full instance's (all trucks); eps_t is computed on them. The solver gets
+    eps_t for the trucks in `instance` (all of them unless --restrict match_stability), and every
+    method gets the root restriction forced_unmatch (--restrict match)."""
     eps_bar, kappa_dev, kappa_cost = scenario
-    eps, a, n_zero = ambiguity_levels(n, eps_bar, kappa_dev)
+    eps_all, a, n_zero = ambiguity_levels(n, eps_bar, kappa_dev, spread_base)
+    in_market = {t.id for t in instance.intermediaries}
+    eps = {t: e for t, e in eps_all.items() if t in in_market}
     total_q = sum(f.quantity for f in instance.farmers)
     routing = optimizer.routing_cost_by_truck_count
     tfc = instance.truck_fixed_cost
 
     t0 = time.perf_counter()
-    bnb = optimizer.solve(options("paper_bnb", seed), epsilons=eps)
+    bnb = optimizer.solve(options("paper_bnb", seed), epsilons=eps, forced_unmatch=forced_unmatch)
     bnb_time = time.perf_counter() - t0
     psr = bnb.platform_solve_result
     primary = welfare(psr.primary_result, sigma, routing, tfc)
@@ -310,12 +386,12 @@ def run_scenario(optimizer: Optimizer, instance: Instance, n: dict[str, float],
         eff["routing_cost"] = routing[len(efficient)] - len(efficient) * tfc
 
     t0 = time.perf_counter()
-    npm = optimizer.solve(options("npm_uncapped", seed), epsilons=eps)
+    npm = optimizer.solve(options("npm_uncapped", seed), epsilons=eps, forced_unmatch=forced_unmatch)
     npm_time = time.perf_counter() - t0
     npm_result = npm.platform_solve_result
 
     t0 = time.perf_counter()
-    npm_c = optimizer.solve(options("npm_capped", seed), epsilons=eps)
+    npm_c = optimizer.solve(options("npm_capped", seed), epsilons=eps, forced_unmatch=forced_unmatch)
     npm_c_time = time.perf_counter() - t0
     npm_c_result = npm_c.platform_solve_result
 
@@ -329,11 +405,14 @@ def run_scenario(optimizer: Optimizer, instance: Instance, n: dict[str, float],
 
     intermediaries = {
         t: {
-            "n": n[t], "eps": eps[t], "rho": n[t] + min(eps[t], total_q - n[t]), "sigma": sigma[t],
+            "n": n[t], "eps": eps_all[t], "rho": n[t] + min(eps_all[t], total_q - n[t]), "sigma": sigma[t],
             "in_opt": None if primary["matched"] is None else t in primary["matched"],
             "in_eff": t in efficient,
-            "profit_reference": None if reference is None else reference.intermediary_profits[t],
+            "profit_reference": None if reference is None or t not in in_market
+            else reference.intermediary_profits[t],
         }
+        | ({} if RESTRICT == "none" else {"matchable": t in in_market and t not in forced_unmatch,
+                                          "stability": t in in_market})
         for t in n
     }
     return {
@@ -456,7 +535,7 @@ def add_npm_capped(src_dir: Path, name: str, instance: Instance, n: dict[str, fl
 # ---------------------------------------------------------------------------------------- main
 
 def main() -> None:
-    global INSTANCE_DIR, RESULTS_DIR, TREE_TERMINALS, MILL
+    global INSTANCE_DIR, RESULTS_DIR, TREE_TERMINALS, MILL, RESTRICT, SPREAD_BASE, ACTIVE
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("index", nargs="?", type=int, help="instance index in sorted order")
     parser.add_argument("--describe", nargs="+", metavar="INSTANCE",
@@ -477,7 +556,24 @@ def main() -> None:
     parser.add_argument("--mill", default=None,
                         help="id of the mill of a multi-mill set to solve with (mill_main, mill_alt); "
                              "default: the file's first mill (mill_7, the v2 mill)")
+    parser.add_argument("--restrict", choices=RESTRICTS, default="none",
+                        help="match / match_stability / drop: only covered trucks may be matched; "
+                             "stability against all trucks / covered trucks / covered trucks, which "
+                             "are also the whole market for the spreads (module docstring)")
+    parser.add_argument("--spread-base", choices=SPREAD_BASES, default=None,
+                        help="trucks the spreads average over: all (default; covered with --restrict drop), "
+                             "covered, collecting (module docstring)")
+    parser.add_argument("--active", choices=ACTIVES, default="covered",
+                        help="trucks --restrict treats as active: covered (default) or collecting")
     args = parser.parse_args()
+    RESTRICT = args.restrict
+    ACTIVE = args.active
+    # default base = the market: all, except under drop (the active trucks)
+    SPREAD_BASE = args.spread_base or (ACTIVE if RESTRICT == "drop" else "all")
+    if RESTRICT == "drop" and SPREAD_BASE == "all":
+        raise SystemExit("--restrict drop removes the inactive trucks: --spread-base all is not possible")
+    if RESTRICT == "drop" and ACTIVE == "collecting" and SPREAD_BASE == "covered":
+        raise SystemExit("--restrict drop --active collecting keeps only collecting trucks: use --spread-base collecting")
     TREE_TERMINALS = args.tree
     MILL = args.mill
     INSTANCE_DIR = args.instances or INSTANCE_DIR
@@ -506,6 +602,38 @@ def main() -> None:
     seed = int(np.random.SeedSequence([case_costs.MASTER_SEED, 1, args.index])
                .generate_state(1, dtype=np.uint32)[0])
 
+    # --restrict: the day's active trucks (--active covered or collecting); n and sigma stay the full
+    # instance's except under drop
+    covered, active, forced_unmatch, full_instance = None, None, frozenset(), instance
+    collecting = sorted(t for t, q in n.items() if q > 0)
+    if (RESTRICT != "none" and ACTIVE == "covered") or SPREAD_BASE == "covered":
+        if not v13 or args.add_npm_capped:
+            raise SystemExit("--restrict / --spread-base covered need a v2 daily instance set and the normal mode")
+        coverage = json.loads(COVERAGE_PATH.read_text())["days"]
+        if prov["date"] not in coverage:
+            raise SystemExit(f"{name}: no coverage for {prov['date']} in {COVERAGE_PATH}")
+        covered = sorted(coverage[prov["date"]])
+    if RESTRICT != "none":
+        if not v13 or args.add_npm_capped:
+            raise SystemExit("--restrict needs a v2 daily instance set and the normal mode")
+        active = covered if ACTIVE == "covered" else collecting
+        inactive = frozenset(n) - set(active)
+        n_all = len(n)
+        if RESTRICT == "match":
+            forced_unmatch = inactive
+        else:  # match_stability, drop: the solver sees only the active trucks
+            instance, _ = load_instance(path, road_graph, keep_intermediaries=set(active))
+        if RESTRICT == "drop":  # and n, sigma (hence the spreads) are over active trucks only
+            n = {t: q for t, q in n.items() if t in active}
+            sigma = {t: v for t, v in sigma.items() if t in active}
+        print(f"{name}: --restrict {RESTRICT}, {len(active)} {ACTIVE} of {n_all} trucks")
+    if args.add_npm_capped and SPREAD_BASE != "all":
+        raise SystemExit("--add-npm-capped uses --spread-base all")
+    spread_base = {"all": None, "covered": None if covered is None else set(covered),
+                   "collecting": set(collecting) & set(n)}[SPREAD_BASE]
+    if spread_base is not None:
+        print(f"{name}: spreads over {SPREAD_BASE} trucks ({len(spread_base)} of {len(n)})")
+
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     if args.add_npm_capped:
         add_npm_capped(args.add_npm_capped, name, instance, n, sigma, seed)
@@ -526,6 +654,18 @@ def main() -> None:
         if saved_mill != instance.mill.id:
             raise SystemExit(f"{save_path} was solved with mill {saved_mill!r}, this run uses "
                              f"{instance.mill.id!r}: use another --results directory")
+        saved_restrict = saved["constants"].get("restrict", "none")
+        saved_base = saved["constants"].get("spread_base", "covered" if saved_restrict == "drop" else "all")
+        if saved_base != SPREAD_BASE:
+            raise SystemExit(f"{save_path} was solved with --spread-base {saved_base}, this run uses "
+                             f"{SPREAD_BASE}: use another --results directory")
+        saved_active = saved["constants"].get("active", "covered")
+        if RESTRICT != "none" and saved_active != ACTIVE:
+            raise SystemExit(f"{save_path} was solved with --active {saved_active}, this run uses "
+                             f"{ACTIVE}: use another --results directory")
+        if saved_restrict != RESTRICT:
+            raise SystemExit(f"{save_path} was solved with --restrict {saved_restrict}, this run uses "
+                             f"{RESTRICT}: use another --results directory")
         done = saved["runs"]
         print(f"Resuming {name}: {len(done)} scenarios already saved")
     done_keys = {tuple(r["scenario"].values()) for r in done}
@@ -542,11 +682,17 @@ def main() -> None:
     # kappa_cost = 1 and only matter for setup (the VRPs do not depend on them); each kappa_cost
     # block resets them below.
     t0 = time.perf_counter()
+    in_market = {t.id for t in instance.intermediaries}
     optimizer = Optimizer(instance=instance, params=OptimizerParams(
-        het_costs={t: s - instance.truck_fixed_cost for t, s in sigma.items()},  # het_t = sigma_t - F
+        het_costs={t: s - instance.truck_fixed_cost for t, s in sigma.items() if t in in_market},  # het_t = sigma_t - F
         backend="gurobi", vrp_mode=VRP_MODE, vrp_time_limit_seconds=VRP_TIME_LIMIT_SECONDS,
         vrp_mip_gap=VRP_MIP_GAP, threads=utils.get_solver_threads(), verbose=False))
     setup_time = time.perf_counter() - t0
+    # match_stability, drop: the fleet is at most one truck per covered intermediary; record whether the
+    # cheapest fleet reached that bound (if not, the routing costs equal the full instance's)
+    fleet_bound_binding = (None if RESTRICT not in ("match_stability", "drop")
+                           else min(optimizer.routing_cost_by_truck_count) >= optimizer.max_fleet_size)
+    # every VRP solve: diagnostics and its routes (the incumbent if time-limited)
     vrp_log = [dict(v) for v in optimizer.vrp_solver.solve_log]
 
     payload = utils.JobPayload(
@@ -565,12 +711,15 @@ def main() -> None:
             "tree_terminals": TREE_TERMINALS,
             "variant": prov.get("variant"),
             "mill": {"id": instance.mill.id, "location": list(instance.mill.location)},
+            "restrict": RESTRICT, "spread_base": SPREAD_BASE, "active": ACTIVE if RESTRICT != "none" else None,
+            "coverage": None if RESTRICT == "none" else str(COVERAGE_PATH),
         },
         instance={
             # v1.3: an observed day, no cycle; its date stands for the day and every source day
             "name": name, "index": args.index, "cycle": None if v13 else prov["cycle"],
             "day": prov["date"] if v13 else prov["day"],
-            "source_day": {t.id: prov["date"] for t in instance.intermediaries} if v13 else prov["source_day"],
+            "source_day": {t.id: prov["date"] for t in full_instance.intermediaries} if v13 else prov["source_day"],
+            "covered": covered, "active": active, "fleet_bound_binding": fleet_bound_binding,
             "seed": seed,
             # collections capped at one truck (permuted/cap_collections.py); None if nothing was capped
             "collection_cap": (prov.get("collection_cap") or {}).get("capped"),
@@ -597,11 +746,13 @@ def main() -> None:
             continue
         kappa_cost = scenario[2]
         if kappa_cost != current_kappa_cost:
-            sigma_k = spread_costs(sigma, kappa_cost)
+            sigma_k = spread_costs(sigma, kappa_cost, spread_base)
             # het_t = sigma_t(kappa_cost) - F, as above; the cached VRP routing costs are kept
-            optimizer.set_het_costs({t: s - instance.truck_fixed_cost for t, s in sigma_k.items()})
+            optimizer.set_het_costs({t: s - instance.truck_fixed_cost for t, s in sigma_k.items()
+                                     if t in in_market})
             current_kappa_cost = kappa_cost
-        record = run_scenario(optimizer, instance, n, sigma_k, scenario, seed, fruit_value)
+        record = run_scenario(optimizer, instance, n, sigma_k, scenario, seed, fruit_value, forced_unmatch,
+                              spread_base)
         payload.add_run(record)
         payload.save(save_path)
         print(f"{name} eps {scenario[0]:g} dev {scenario[1]:g} cost {scenario[2]:g}: "

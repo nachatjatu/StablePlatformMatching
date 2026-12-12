@@ -15,6 +15,16 @@
 # Variants and fingerprints (sha256sum data/case_study_instances_v2_<v>/MANIFEST.json | cut -c1-16):
 #   rate 9814ad6e558cbbf9, hinge 0fbb58e1e09ce231, nolandcover c92feb39aceeddd6,
 #   q080 cbaf5b7f6c84d9bb, q090 704f6e5732864585, q110 7876b68eefee9537
+# Other mills (MILL=mill_main or mill_alt): the variants' multi-mill copies, data/case_study_instances_v2_<v>_mills
+# (make_mill_sets.py --src data/case_study_instances_v2_<v>; the same 12 mills and travel costs as
+# case_study_instances_v2_mills) -> results/sens_v2_<v>_<MILL>/:
+#   sbatch --array=0-123%25 --job-name=sens_main --export=ALL,MILL=mill_main experiments/case_study/run_sensitivity.sbatch
+#   sbatch --array=0-123%25 --job-name=sens_alt  --export=ALL,MILL=mill_alt  experiments/case_study/run_sensitivity.sbatch
+#   fingerprints of the _mills copies: rate 0eb58961a266e74a, hinge 60d244d1d6e808aa,
+#   nolandcover caaaf9cdf8e7a4a0, q080 5f78e0b2faf61536, q090 4b9084a3d634bbc7, q110 90b76ede2e62bae8
+#   summary: chosen = that mill's main run, e.g.
+#   python3 experiments/case_study/sensitivity.py chosen=results/case_study_v2_mill_main rate=results/sens_v2_rate_mill_main ... \
+#       --out results/sensitivity_kappa1_mill_main.csv
 # The chosen v2 set's slice comes from the main run (results/case_study_v2). Summary:
 #   python3 experiments/case_study/sensitivity.py chosen=results/case_study_v2 rate=results/sens_v2_rate ...
 
@@ -47,7 +57,12 @@ VARIANTS=("$@")
 status=0
 for v in "${VARIANTS[@]}"; do
   echo "=== variant $v"
-  python3 experiments/case_study/run_case_study.py $SLURM_ARRAY_TASK_ID --kappa1 \
-    --instances data/case_study_instances_v2_$v --results results/sens_v2_$v || status=1
+  if [ -z "$MILL" ]; then
+    python3 experiments/case_study/run_case_study.py $SLURM_ARRAY_TASK_ID --kappa1 \
+      --instances data/case_study_instances_v2_$v --results results/sens_v2_$v || status=1
+  else
+    python3 experiments/case_study/run_case_study.py $SLURM_ARRAY_TASK_ID --kappa1 --mill $MILL \
+      --instances data/case_study_instances_v2_${v}_mills --results results/sens_v2_${v}_${MILL} || status=1
+  fi
 done
 exit $status
