@@ -11,7 +11,7 @@
 #   group 0  runs 5-7  restricted, covered then collecting   6 x 124   ~5-10 min   (--time 3 h)
 #   group 1  run 4     premium robustness, main then alt     2 x 124   ~12 min     (3 h)
 #   group 2  run 3     fractional, main then alt             2 x 124   ~20 min, max ~110 min (6 h)
-#   group 3  run 8     scaling                               1 x 100   hours, up to ~147 h (VRP 1 h + npm + 3 x 48 h; --time 7 days)
+#   group 3  run 8     scaling                               1 x 100   hours, up to 34 h (4 x 8 h + 2 h)
 # Within an array, Slurm starts low indices first: scaling indices run T015 -> T150, which is also
 # shortest first. Pending tasks from runs 1-2 are older and have nice 0, so they keep their place ahead.
 # Ordering is approximate: backfill can start a lower-priority task early when that doesn't delay the
@@ -24,7 +24,7 @@
 # Knobs (environment variables):
 #   ORDER=spt                             spt: shortest group first (minimises mean completion time; case-study
 #                                         results arrive within hours). lpt: scaling first (minimises when the
-#                                         LAST task ends, since the multi-day scaling tasks set the makespan)
+#                                         LAST task ends, since the 34 h scaling tasks set the makespan)
 #   NICE_STEP=50                          nice added per priority step (0, 50, 100, 150)
 #   AFTER=<jobid[:jobid]>                 hold every array until these jobs end (afterany); normally unneeded
 #   ONLY="restrict sens frac scaling"     submit only some groups (default: all four)
