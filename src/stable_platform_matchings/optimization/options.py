@@ -8,7 +8,7 @@ import gurobipy as gp
 from ..domain.instance import Instance
 
 Backend = Literal["gurobi"]
-VRPMode = Literal["exact", "approximate"]
+VRPMode = Literal["exact", "approximate", "capacity"]
 SolverStrategy = Literal[
     "paper_bnb", "paper_bnb_random", "paper_bnb_random_v2", "lagrangian_bnp",
     "npm_capped", "npm_uncapped", "enumeration", "efficient"
@@ -69,8 +69,8 @@ class OptimizerParams:
         # only support Gurobi for now
         if self.backend != "gurobi":
             raise ValueError(f"Unsupported backend: {self.backend!r}")
-        # only exact and approximate VRP supported
-        if self.vrp_mode not in {"exact", "approximate"}:
+        # exact, approximate and capacity VRP supported (optimizer._initialize_routing_cost_by_truck_count)
+        if self.vrp_mode not in {"exact", "approximate", "capacity"}:
             raise ValueError(f"Unsupported VRP mode: {self.vrp_mode!r}")
         # check that print_width is positive
         if self.print_width <= 0:

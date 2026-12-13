@@ -48,7 +48,7 @@ from stable_platform_matchings.optimization.options import OptimizerParams  # no
 import stable_platform_matchings.experiments.utils as utils  # noqa: E402
 
 EXPERIMENT = "case_study_frac"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2  # 2: stores the max-W_T and max-W_F tie-breaks (welfare bounds as the main run)
 MODE = "dp_frac"  # fractional shares, ambiguity budget charged pro rata
 INSTANCE_DIR = Path("data/case_study_instances_v13")
 RESULTS_DIR = Path("results/case_study_v13_frac")
@@ -62,7 +62,8 @@ def solve(opt: FractionalOptimizer, mode: str, eps: dict[str, float], seed: int)
     t0 = time.perf_counter()
     res = opt.solve(cs.options("paper_bnb", seed), epsilons=eps)
     dt = time.perf_counter() - t0
-    pr = res.platform_solve_result.primary_result
+    psr = res.platform_solve_result
+    pr = psr.primary_result
     return {
         "status": res.termination, "time": dt, "rel_gap": res.rel_gap,
         "oracle_calls": res.total_oracle_calls,
@@ -74,7 +75,21 @@ def solve(opt: FractionalOptimizer, mode: str, eps: dict[str, float], seed: int)
         # stability cuts added from routes with some share < 1 (fractional mode only)
         "partial_cuts": opt.n_partial_cuts if mode != "stock" else 0,
         "vrp_all_proven_optimal": all(v.get("proven_optimal") for v in res.vrp_solves),
+        # the final stabilization's two tie-breaks at the optimal set, as in run_case_study.py:
+        # max intermediary welfare (its W_F is WF_min, the main run's reference solution) and
+        # max farmer welfare (its W_F is WF_max)
+        "max_intermediary_welfare": _welfare(psr.max_intermediary_welfare_result),
+        "max_farmer_welfare": _welfare(psr.max_farmer_welfare_result),
     }
+
+
+def _welfare(result) -> dict | None:
+    if result is None:
+        return None
+    return {"profit": result.platform_profit, "farmer_welfare": result.farmer_welfare,
+            "intermediary_welfare": result.intermediary_welfare,
+            "matched": None if result.selected_intermediaries is None
+            else sorted(result.selected_intermediaries)}
 
 
 def main() -> None:

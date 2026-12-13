@@ -1711,6 +1711,9 @@ class Optimizer:
         could beat the best count it already knows (`_get_best_intermediary_set`), and
         `intermediary_set_cost` solves the count of the set it is asked about.
 
+        Capacity VRP mode (`_initialize_capacity_routing_costs`) solves one VRP instead, at
+        the capacity bound, and fills every larger count with the closed form.
+
         Sets `routing_matching_by_truck_count` (the routes behind each exact cost),
         `min_cost_trucks` (k0) and `routing_cost_floor` (the lower bound on every C(k)).
 
@@ -1719,6 +1722,8 @@ class Optimizer:
         """
 
         self.output.section("VRP Initialization")
+        if self.params.vrp_mode == "capacity":
+            return self._initialize_capacity_routing_costs()
 
         self.output.subsection("Solving for minimum cost matching")
         min_cost_matching = self.vrp_solver.solve(
@@ -1790,6 +1795,52 @@ class Optimizer:
         for n_trucks in routing_cost_by_truck_count:
             self.output.metric(str(n_trucks), routing_cost_by_truck_count[n_trucks])
 
+        return routing_cost_by_truck_count
+
+    def _initialize_capacity_routing_costs(self) -> dict[int, float]:
+        """Capacity VRP mode: one VRP, with the fleet fixed at the capacity bound
+        k0 = ceil(total quantity / truck capacity) (k0 + 1, ... if the farmers cannot be packed
+        into k0 trucks), solved within vrp_time_limit_seconds; every larger count is
+        C(k) = C(k0) + (k - k0) * F (the k0 routes plus k - k0 trucks at F each), as in
+        approximate mode. Fewer than k0 trucks cannot carry every farmer, so no smaller count
+        exists. One solve per instance, so the routing time is bounded and the cost curve is
+        increasing in k (scaling runs: experiments/scaling/case_study_scaling.py)."""
+        total_quantity = sum(farmer.quantity for farmer in self.instance.farmers)
+        n_trucks = max(1, math.ceil(
+            (total_quantity - Route.CAPACITY_TOL) / self.instance.truck_capacity_tons
+        ))
+        self.output.subsection("Solving the VRP at the capacity bound")
+        matching = None
+        while matching is None:
+            if n_trucks > self.max_fleet_size:
+                raise RuntimeError("no fleet up to max_fleet_size can carry every farmer")
+            self.output.subsubsection(f"Number of Trucks = {n_trucks}")
+            matching = self.vrp_solver.solve(
+                n_vehicles_lower_bound=n_trucks,
+                n_vehicles_upper_bound=n_trucks,
+                threads=self.params.threads,
+                time_limit_seconds=self.params.vrp_time_limit_seconds,
+                mip_gap=self.params.vrp_mip_gap,
+                allow_infeasible=True,
+            )
+            if matching is None:  # the farmers do not pack into n_trucks loads
+                self.output.metric("Cost", "infeasible")
+                n_trucks += 1
+        self.output.metric("Cost", matching.cost, precision=0)
+
+        self.min_cost_trucks = n_trucks
+        # a lower bound on every C(k) used: C(k0) >= its proven bound, larger counts cost more
+        self.routing_cost_floor = min(self.vrp_solver.solve_log[-1]["best_bound"], matching.cost)
+        self.routing_matching_by_truck_count = {n_trucks: matching}
+        routing_cost_by_truck_count = {
+            k: matching.cost + (k - n_trucks) * self.instance.truck_fixed_cost
+            for k in range(n_trucks, self.max_fleet_size + 1)
+        }
+
+        self.output.section("Initial Routing Costs by Truck Count")
+        self.output.metric("Number of Trucks", "Cost")
+        for k, cost in routing_cost_by_truck_count.items():
+            self.output.metric(str(k), cost)
         return routing_cost_by_truck_count
 
     def _routing_cost(self, n_trucks: int) -> float | None:

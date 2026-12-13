@@ -1,13 +1,13 @@
 #!/bin/bash
 #SBATCH --job-name=case_study_scaling
 #SBATCH --array=0-99
-#SBATCH --time=34:00:00
+#SBATCH --time=30:00:00
 #SBATCH --mem=24G
 #SBATCH --cpus-per-task=4
 #SBATCH --output=logs/case_study_scaling/out/%x_%A_%a.out
 #SBATCH --error=logs/case_study_scaling/err/%x_%A_%a.err
 # instances: data/scaling_instances_v2 (make_scaling_instances.py; rsync, data/ is not in git)
-# --time: worst case is ~33 h (VRP 1 h + 4 methods x 8 h, npm_capped far less); directives must stay contiguous
+# --time: worst case ~28 h (one VRP 1 h + 3 methods x 8 h + npm_capped, 1.3 h at T = 105 in schema 4); directives must stay contiguous
 
 # Load required modules
 # Gurobi licence from Sherlock's token server; the module version matches the venv's gurobipy (requirements.txt).

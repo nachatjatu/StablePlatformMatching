@@ -30,8 +30,13 @@ efficient_cost) and time (efficient_wall_time, efficient_cpu_time: search time u
 ends, i.e. the search time an `efficient` run would take). The two B&B runs give two measurements of
 the same solve.
 
-Routing is approximate: one VRP (the minimum-cost matching) is solved once per instance, with a
-time limit, and shared by all methods; other truck counts extrapolate its cost. Each method has its
+Routing (vrp_mode "capacity"): one VRP per instance, with the fleet fixed at the capacity bound
+k0 = ceil(total tons / 9) (k0 + 1 if the farmers do not pack into k0 loads), solved within a 1 h
+limit and shared by all methods; a larger fleet k costs C(k0) + (k - k0) F, and no smaller fleet can
+carry every farmer. On the 124 case-study days the minimum-cost fleet was always k0. (Schema 4 used
+approximate mode: a free-fleet VRP, then every smaller fleet down to the capacity bound, 1 h each;
+at T >= 45 the free-fleet incumbents chose too many trucks and the smaller-fleet solves took up to
+13 h per job.) Each method has its
 own wall-clock limit and returns its incumbent and bound on reaching it, so runs that hit the limit
 are recorded rather than lost. Results are saved after every method. The VRP's diagnostics (status,
 proven_optimal, objective, best bound, gap) and its solution (routes: farmer ids, tons and cost per
@@ -62,7 +67,7 @@ import stable_platform_matchings.experiments.utils as utils  # noqa: E402
 from stable_platform_matchings.optimization.solvers.dynamic_solvers import DP_KERNEL  # noqa: E402
 
 EXPERIMENT = "case_study_scaling"
-SCHEMA_VERSION = 4  # 4: four methods, efficient read from the B&B root; 3: instances from files, --mill
+SCHEMA_VERSION = 5  # 5: capacity VRP mode (one VRP at ceil(Q/9)); 4: four methods, efficient read from the B&B root; 3: instances from files, --mill
 # (default mill_main), seven methods; 2: exp_18_v2 (generated in the job, mill_7)
 INSTANCE_DIR = Path("data/scaling_instances_v2")  # make_scaling_instances.py
 DEFAULT_MILL = "mill_main"  # the case study's primary mill
@@ -72,7 +77,7 @@ N_INSTANCES = 100
 EPS_BAR = 3.0  # the case study's middle level (its Fig. A2 center panel)
 TREE_TERMINALS = "farmers"  # as run_case_study.TREE_TERMINALS
 
-VRP_MODE = "approximate"
+VRP_MODE = "capacity"  # one VRP at the capacity bound (module docstring)
 VRP_TIME_LIMIT_SECONDS = 3600
 VRP_MIP_GAP = 1e-4
 METHOD_TIME_LIMIT_SECONDS = 8 * 3600
