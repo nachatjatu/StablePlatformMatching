@@ -80,7 +80,7 @@ TREE_TERMINALS = "farmers"  # as run_case_study.TREE_TERMINALS
 VRP_MODE = "capacity"  # one VRP at the capacity bound (module docstring)
 VRP_TIME_LIMIT_SECONDS = 3600
 VRP_MIP_GAP = 1e-4
-METHOD_TIME_LIMIT_SECONDS = 8 * 3600
+METHOD_TIME_LIMIT_SECONDS = 48 * 3600  # per method; the four run in one Slurm task (sbatch --time = 7 days, the QOS maximum)
 # dual simplex for every pricing LP: Gurobi's default may race LP algorithms across threads, and
 # the winner (hence the optimal vertex, B&B path and runtime) can depend on machine load
 LP_METHOD = 1
