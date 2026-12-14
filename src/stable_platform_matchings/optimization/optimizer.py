@@ -1797,13 +1797,44 @@ class Optimizer:
 
         return routing_cost_by_truck_count
 
+    def _resolve_from_packing(self, n_trucks: int):
+        """Capacity VRP mode, after a VRP with no solution within its limit: pack the farmers into
+        n_trucks loads and re-solve the VRP from that packing (None if no packing exists)."""
+        limit = self.params.vrp_time_limit_seconds
+        packing = self.vrp_solver.pack(n_trucks, self.params.threads, limit)
+        info = {"status": packing["status"], "runtime_seconds": packing["runtime_seconds"]}
+        self.output.metric("No solution within the limit; packing", f'{packing["status"]} ({packing["runtime_seconds"]:.1f} s)')
+        if packing["status"] == "infeasible":  # no packing, so no VRP solution either
+            self.vrp_solver.solve_log.append({
+                "n_vehicles_lower_bound": n_trucks, "n_vehicles_upper_bound": n_trucks,
+                "status": "packing infeasible", "proven_optimal": False, "objective": None,
+                "packing": info})
+            return None
+        if packing["status"] != "found":
+            raise RuntimeError(f"VRP with {n_trucks} trucks: no solution, and no packing found within {limit} s")
+        matching = self.vrp_solver.solve(
+            n_vehicles_lower_bound=n_trucks,
+            n_vehicles_upper_bound=n_trucks,
+            threads=self.params.threads,
+            time_limit_seconds=max(1.0, limit - packing["runtime_seconds"]),
+            mip_gap=self.params.vrp_mip_gap,
+            start=packing["groups"],
+        )
+        self.vrp_solver.solve_log[-1]["packing"] = info
+        return matching
+
     def _initialize_capacity_routing_costs(self) -> dict[int, float]:
         """Capacity VRP mode: one VRP, with the fleet fixed at the capacity bound
         k0 = ceil(total quantity / truck capacity) (k0 + 1, ... if the farmers cannot be packed
         into k0 trucks), solved within vrp_time_limit_seconds; every larger count is
         C(k) = C(k0) + (k - k0) * F (the k0 routes plus k - k0 trucks at F each), as in
         approximate mode. Fewer than k0 trucks cannot carry every farmer, so no smaller count
-        exists. One solve per instance, so the routing time is bounded and the cost curve is
+        exists. If a VRP ends its time limit with no feasible solution (with little spare
+        capacity it may neither find a packing nor prove there is none; scaling instance
+        T120_r02 has 0.3 t spare over 47 trucks), the count is re-solved once from a packing of
+        the farmers into its loads (`pack`, no routes; any packing is a feasible VRP solution),
+        within vrp_time_limit_seconds minus the packing time; a proof that no packing exists
+        skips the count. Solves that find a solution are unchanged. One solve per instance, so the routing time is bounded and the cost curve is
         increasing in k (scaling runs: experiments/scaling/case_study_scaling.py)."""
         total_quantity = sum(farmer.quantity for farmer in self.instance.farmers)
         n_trucks = max(1, math.ceil(
@@ -1822,7 +1853,10 @@ class Optimizer:
                 time_limit_seconds=self.params.vrp_time_limit_seconds,
                 mip_gap=self.params.vrp_mip_gap,
                 allow_infeasible=True,
+                allow_no_solution=True,
             )
+            if matching is None and self.vrp_solver.solve_log[-1].get("no_solution_within_limit"):
+                matching = self._resolve_from_packing(n_trucks)
             if matching is None:  # the farmers do not pack into n_trucks loads
                 self.output.metric("Cost", "infeasible")
                 n_trucks += 1

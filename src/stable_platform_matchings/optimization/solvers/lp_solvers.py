@@ -43,6 +43,8 @@ class GurobiVRPSolver:
         time_limit_seconds: int | float = 4 * 60 * 60,
         mip_gap: float = 1e-4,
         allow_infeasible: bool = False,
+        allow_no_solution: bool = False,
+        start: list[list[str]] | None = None,
     ) -> Matching | None:
         """
         Solve the VRP with a bound on number of vehicles.
@@ -56,6 +58,13 @@ class GurobiVRPSolver:
                 defaults to 1e-4, Gurobi's default.
             allow_infeasible (bool, optional): return None instead of raising when the
                 model is proven infeasible (no fleet in the bounds can carry every farmer).
+            allow_no_solution (bool, optional): also return None when the time limit ends
+                before any feasible solution is found (feasibility unknown); the log entry
+                records it as no_solution_within_limit.
+            start (list[list[str]], optional): a feasible solution to start from, one list
+                of farmer IDs per truck (e.g. from `pack`); trucks beyond its length start
+                unused. Any split of the farmers into loads within the truck capacity is
+                feasible: a truck's route is the tree path to its farmers.
 
         Raises:
             RuntimeError: graph tree not initialized.
@@ -168,6 +177,22 @@ class GurobiVRPSolver:
                 used[intermediary_id] <= used[intermediary_id - 1], f"order_{intermediary_id}"
             )
 
+        if start is not None:  # MIP start: visits, used trucks and the tree edges each route needs
+            if len(start) > n_vehicles_upper_bound or len(start) < n_vehicles_lower_bound:
+                raise ValueError(f"start has {len(start)} trucks, bounds {n_vehicles_lower_bound}-{n_vehicles_upper_bound}")
+            model.update()
+            truck_of = {f: j for j, group in enumerate(start) for f in group}
+            if sorted(truck_of) != sorted(farmer_ids) or sum(map(len, start)) != len(farmer_ids):
+                raise ValueError("start must assign every farmer to exactly one truck")
+            for j in intermediary_ids:
+                group = start[j] if j < len(start) else []
+                used[j].Start = 1.0 if group else 0.0
+                needed = {edge_to_index[e] for f in group for e in self.instance.root_edges[f]}
+                for e in range(len(self.instance.tree_edges)):
+                    edge_vars[j, e].Start = 1.0 if e in needed else 0.0
+            for (j, f), var in matching_vars.items():
+                var.Start = 1.0 if truck_of[f] == j else 0.0
+
         # objective: minimize the total cost
         edge_costs = gp.quicksum(
             2
@@ -187,7 +212,8 @@ class GurobiVRPSolver:
 
         model.optimize()
 
-        if allow_infeasible and model.Status == gp.GRB.INFEASIBLE:
+        no_solution = model.Status == gp.GRB.TIME_LIMIT and model.SolCount == 0
+        if (allow_infeasible and model.Status == gp.GRB.INFEASIBLE) or (allow_no_solution and no_solution):
             self.solve_log.append({
                 "n_vehicles_lower_bound": n_vehicles_lower_bound,
                 "n_vehicles_upper_bound": n_vehicles_upper_bound,
@@ -195,7 +221,8 @@ class GurobiVRPSolver:
                 "proven_optimal": False,
                 "objective": None,
                 "runtime_seconds": model.Runtime,
-            })
+            } | ({"no_solution_within_limit": True} if no_solution else {})
+              | ({"mip_start": True} if start is not None else {}))
             return None
         self._require_solution(model, "VRP")
 
@@ -214,7 +241,7 @@ class GurobiVRPSolver:
             "mip_gap_tolerance": mip_gap,
             "time_limit_seconds": time_limit_seconds,
             "runtime_seconds": model.Runtime,
-        })
+        } | ({"mip_start": True} if start is not None else {}))
         if not proven_optimal:
             print(
                 f"WARNING: VRP ({n_vehicles_lower_bound}-{n_vehicles_upper_bound} trucks) "
@@ -253,6 +280,38 @@ class GurobiVRPSolver:
             raise ValueError(f"Objective mismatch: {total_cost} != {alt_cost}")
 
         return matching
+
+    def pack(self, n_trucks: int, threads: int, time_limit_seconds: int | float) -> dict[str, object]:
+        """
+        Split the farmers into exactly `n_trucks` nonempty loads of at most the truck capacity,
+        ignoring routes (bin packing). A packing is a feasible VRP solution for `n_trucks`
+        trucks, so it serves as the VRP's MIP start; a proof that none exists proves the VRP
+        with `n_trucks` trucks infeasible.
+
+        Returns:
+            dict: status ("found", "infeasible" or "unknown": no packing and no proof within
+                the time limit), groups (one list of farmer IDs per truck, or None) and
+                runtime_seconds.
+        """
+        model = gp.Model("packing")
+        model.setParam("OutputFlag", int(self.verbose))
+        model.setParam("Threads", threads)
+        model.setParam("TimeLimit", time_limit_seconds)
+        farmers = self.instance.farmers
+        quantity = {f.id: f.quantity for f in farmers}
+        trucks = list(range(n_trucks))
+        x = model.addVars(trucks, list(quantity), vtype=gp.GRB.BINARY)
+        model.addConstrs(x.sum("*", fid) == 1 for fid in quantity)
+        model.addConstrs(gp.quicksum(q * x[j, fid] for fid, q in quantity.items())
+                         <= self.instance.truck_capacity_tons for j in trucks)
+        model.addConstrs(x.sum(j, "*") >= 1 for j in trucks)
+        model.optimize()
+        if model.SolCount > 0:
+            groups = [[f.id for f in farmers if x[j, f.id].X > GurobiVRPSolver.SEL_TOL] for j in trucks]
+            status = "found"
+        else:
+            groups, status = None, "infeasible" if model.Status == gp.GRB.INFEASIBLE else "unknown"
+        return {"status": status, "groups": groups, "runtime_seconds": model.Runtime}
 
     @staticmethod
     def _require_solution(model: gp.Model, context: str) -> None:
