@@ -10,6 +10,7 @@ import numpy as np
 
 from ..domain.hist_sets import configure_hist_sets, status_quo_quantities
 from ..domain.instance import Instance
+from ..domain.matching import Matching
 from ..domain.route import Route
 from ..reporting.containers import (
     BranchDualResult,
@@ -785,6 +786,11 @@ class Optimizer:
         new_rows = 0
         for intermediary in self.instance.intermediaries:
             for hist_set_index, hist_set in enumerate(self.active_hist_sets[intermediary.id]):
+                # one separation round runs the route oracle for every (intermediary,
+                # historical set), which on large instances can take hours: check the clock
+                # before each call (an abandoned node is discarded; cuts added so far stay valid)
+                if self.state.interruptible and self.time_limit_reached():
+                    raise SearchTimeLimit("Stability-cut separation")
                 prizes = self._deviation_prizes(
                     farmer_payments, eta_val[intermediary.id], hist_set
                 )
@@ -1836,6 +1842,8 @@ class Optimizer:
         within vrp_time_limit_seconds minus the packing time; a proof that no packing exists
         skips the count. Solves that find a solution are unchanged. One solve per instance, so the routing time is bounded and the cost curve is
         increasing in k (scaling runs: experiments/scaling/case_study_scaling.py)."""
+        if self.params.precomputed_routing is not None:
+            return self._load_precomputed_routing(self.params.precomputed_routing)
         total_quantity = sum(farmer.quantity for farmer in self.instance.farmers)
         n_trucks = max(1, math.ceil(
             (total_quantity - Route.CAPACITY_TOL) / self.instance.truck_capacity_tons
@@ -1861,10 +1869,43 @@ class Optimizer:
                 self.output.metric("Cost", "infeasible")
                 n_trucks += 1
         self.output.metric("Cost", matching.cost, precision=0)
+        return self._capacity_routing_costs(matching, self.vrp_solver.solve_log[-1]["best_bound"])
 
+    def _load_precomputed_routing(self, record: Mapping) -> dict[int, float]:
+        """Capacity VRP mode with OptimizerParams.precomputed_routing: rebuild the saved VRP
+        solution's routes from their farmer ids (tree order, as GurobiVRPSolver does) instead of
+        solving the VRP. Raises if the routes do not cover every farmer exactly once or do not
+        reproduce the saved route costs and objective. The record is appended to the VRP solve
+        log, flagged `precomputed`."""
+        routes = [self.instance.calculate_tree_path(list(r["farmers"])) for r in record["routes"]]
+        covered = [farmer.id for route in routes for farmer in route.farmers]
+        if sorted(covered) != sorted(farmer.id for farmer in self.instance.farmers):
+            raise ValueError("precomputed routes do not cover every farmer exactly once")
+        for route, saved in zip(routes, record["routes"], strict=True):
+            if "cost" in saved and abs(route.cost - saved["cost"]) > max(
+                GurobiVRPSolver.OBJ_TOL, GurobiVRPSolver.OBJ_REL_TOL * abs(saved["cost"])
+            ):
+                raise ValueError(f"precomputed route cost {route.cost} != saved {saved['cost']}")
+        matching = Matching(self.instance, routes)
+        if abs(matching.cost - record["objective"]) > max(
+            GurobiVRPSolver.OBJ_TOL, GurobiVRPSolver.OBJ_REL_TOL * abs(record["objective"])
+        ):
+            raise ValueError(
+                f"precomputed routing cost {matching.cost} != saved objective {record['objective']}"
+            )
+        self.vrp_solver.solve_log.append(dict(record) | {"precomputed": True})
+        self.output.subsection("Precomputed VRP solution at the capacity bound")
+        self.output.metric("Number of Trucks", len(routes), precision=0)
+        self.output.metric("Cost", matching.cost, precision=0)
+        return self._capacity_routing_costs(matching, record["best_bound"])
+
+    def _capacity_routing_costs(self, matching: "Matching", best_bound: float) -> dict[int, float]:
+        """Capacity VRP mode: the routing state from the VRP solution at k0 = len(routes)
+        trucks, C(k) = C(k0) + (k - k0) F for every larger count."""
+        n_trucks = len(matching.routes)
         self.min_cost_trucks = n_trucks
         # a lower bound on every C(k) used: C(k0) >= its proven bound, larger counts cost more
-        self.routing_cost_floor = min(self.vrp_solver.solve_log[-1]["best_bound"], matching.cost)
+        self.routing_cost_floor = min(best_bound, matching.cost)
         self.routing_matching_by_truck_count = {n_trucks: matching}
         routing_cost_by_truck_count = {
             k: matching.cost + (k - n_trucks) * self.instance.truck_fixed_cost
@@ -1979,29 +2020,59 @@ class Optimizer:
         `model.optimize()` whenever that succeeds. Retries are logged and counted in
         `self.state.lp_fallbacks`; if every fallback also fails, raises via `_require_solution`.
         """
-        model.optimize()
-        if model.SolCount > 0:
-            return
-
-        first_status = model.Status
-        for params in Optimizer.LP_FALLBACK_PARAMS:
-            defaults = {name: model.getParamInfo(name)[2] for name in params}
-            for name, value in params.items():
-                model.setParam(name, value)
-            model.optimize()
-            for name, value in defaults.items():
-                model.setParam(name, value)
+        previous_limit = model.Params.TimeLimit
+        try:
+            self._optimize_within_search_limit(model, context)
             if model.SolCount > 0:
-                self.state.lp_fallbacks.append(
-                    {"context": context, "first_status": first_status, "params": params}
-                )
-                self.output.warning(
-                    f"{context}: default LP solve returned status {first_status}; "
-                    f"solved with fallback {params}."
-                )
                 return
 
-        self._require_solution(model, context)
+            first_status = model.Status
+            for params in Optimizer.LP_FALLBACK_PARAMS:
+                defaults = {name: model.getParamInfo(name)[2] for name in params}
+                for name, value in params.items():
+                    model.setParam(name, value)
+                try:
+                    self._optimize_within_search_limit(model, context)
+                finally:
+                    for name, value in defaults.items():
+                        model.setParam(name, value)
+                if model.SolCount > 0:
+                    self.state.lp_fallbacks.append(
+                        {"context": context, "first_status": first_status, "params": params}
+                    )
+                    self.output.warning(
+                        f"{context}: default LP solve returned status {first_status}; "
+                        f"solved with fallback {params}."
+                    )
+                    return
+
+            self._require_solution(model, context)
+        finally:
+            if model.Params.TimeLimit != previous_limit:
+                model.Params.TimeLimit = previous_limit
+
+    def _search_time_left(self) -> float | None:
+        """Seconds left before SolverOptions.time_limit_seconds inside an interruptible search;
+        None outside one, or with no limit."""
+        if not self.state.interruptible or not math.isfinite(self.options.time_limit_seconds):
+            return None
+        return self.options.time_limit_seconds - (time.perf_counter() - self.state.search_start)
+
+    def _optimize_within_search_limit(self, model: gp.Model, context: str) -> None:
+        """model.optimize(), stopped at the search time limit inside an interruptible search:
+        Gurobi's TimeLimit is set to the time left, and a solve that reaches it raises
+        SearchTimeLimit (its solution is not optimal, so it is not used). Outside an
+        interruptible search, or with no limit, a plain model.optimize().
+        TimeLimit only stops Gurobi; it does not change the path of a solve that ends before it,
+        so a solve that finishes in time returns the same solution as without the limit."""
+        left = self._search_time_left()
+        if left is not None:
+            if left <= 0:
+                raise SearchTimeLimit(context)
+            model.Params.TimeLimit = left
+        model.optimize()
+        if left is not None and model.Status == gp.GRB.TIME_LIMIT:
+            raise SearchTimeLimit(context)
 
     @staticmethod
     def _require_solution(model: gp.Model, context: str) -> None:

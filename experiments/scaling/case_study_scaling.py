@@ -43,10 +43,28 @@ proven_optimal, objective, best bound, gap) and its solution (routes: farmer ids
 truck) are saved under timing.vrp_solves, so time-limited VRPs can be checked or re-solved later.
 
     python experiments/scaling/case_study_scaling.py JOB_ID [--mill mill_main] [--instances DIR] [--results DIR]
+
+One method per job (December 2026): with --method M the job runs only M, and with --routes-from DIR
+it reuses the VRP solution saved in DIR/job_<id>/job_<id>.json.gz (timing.vrp_solves, the last
+record with routes) instead of solving the VRP, so every method of an instance solves the same
+routing problem and the methods can run as separate Slurm tasks (case_study_scaling_method.sbatch).
+The routes are rebuilt from their farmer ids and must reproduce the saved costs. The result is
+saved as job_<id>/job_<id>_<M>.json.gz; timing.routes_from names the source file, and its
+routing times are copied (no VRP is solved in the job).
+
+    python experiments/scaling/case_study_scaling.py JOB_ID --method paper_bnb \
+        --routes-from results/case_study_scaling_v5 --results results/case_study_scaling_v5_methods
+
+Time limit: each method stops at METHOD_TIME_LIMIT_SECONDS of search time and saves its incumbent and
+bound. Before December 2026 the limit was checked only between LP solves and separation rounds, so a
+single long LP or separation round could overrun it (paper_bnb on the largest instances by 14 h);
+now each pricing LP gets the time left as Gurobi's TimeLimit and separation checks the clock before
+every route-oracle call, so the overrun is at most one route-oracle call.
 """
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
 import pickle
 import platform
@@ -114,7 +132,14 @@ def main() -> None:
     parser.add_argument("--instances", type=Path, default=INSTANCE_DIR)
     parser.add_argument("--results", type=Path, default=None,
                         help="default results/case_study_scaling (mill_main), else results/case_study_scaling_<mill>")
+    parser.add_argument("--method", choices=METHODS, default=None,
+                        help="run only this method (saved as job_<id>_<method>.json.gz)")
+    parser.add_argument("--routes-from", type=Path, default=None,
+                        help="results dir whose job_<id>/job_<id>.json.gz VRP solution is reused")
+    parser.add_argument("--method-time-limit", type=float, default=METHOD_TIME_LIMIT_SECONDS,
+                        help=argparse.SUPPRESS)  # testing only
     args = parser.parse_args()
+    methods = [args.method] if args.method else METHODS
     results_dir = args.results or default_results_dir(args.mill)
 
     paths = rcs.instance_paths(args.instances)  # checks MANIFEST.json (count and SHA-256 of every file)
@@ -143,7 +168,30 @@ def main() -> None:
           f"{prov['replicate']}, day {prov['day']}; {len(instance.farmers)} farmers, "
           f"{len(instance.intermediaries)} intermediaries ({n_active} with farmers); setup {setup_wall_time:.1f} s")
 
-    # ---- routing: one VRP, shared by all methods (timed separately)
+    # ---- routing: one VRP, shared by all methods (timed separately), or the saved one
+    source = None
+    precomputed = None
+    if args.routes_from is not None:
+        source_path = args.routes_from / f"job_{args.job_id}" / f"job_{args.job_id}.json.gz"
+        with gzip.open(source_path, "rt", encoding="utf-8") as file:
+            source = json.load(file)
+        constants = source["experiment_metadata"]["constants"]
+        manifest_sha = json.loads((args.instances / "MANIFEST.json").read_text())["files"][path.name]
+        checks = {
+            "instance_file": path.name, "instance_sha256": manifest_sha, "vrp_mode": VRP_MODE,
+            "tree_terminals": TREE_TERMINALS, "eps_bar": EPS_BAR,
+            "fixed_cost_travel_factor": case_costs.FIXED_COST_TRAVEL_FACTOR,
+        }
+        for key, value in checks.items():
+            if constants[key] != value:
+                raise SystemExit(f"{source_path}: {key} = {constants[key]!r}, expected {value!r}")
+        if constants["mill"]["id"] != instance.mill.id:
+            raise SystemExit(f"{source_path}: mill {constants['mill']['id']}, expected {instance.mill.id}")
+        with_routes = [r for r in source["timing"]["vrp_solves"] if r.get("routes")]
+        if not with_routes:
+            raise SystemExit(f"{source_path}: no saved VRP solution")
+        precomputed = with_routes[-1]
+        print(f"routes from {source_path}: {len(precomputed['routes'])} trucks, cost {precomputed['objective']:.0f}")
     allocated_cpus = utils.get_solver_threads()  # what SLURM gave the job; recorded, not used
     if allocated_cpus < SOLVER_THREADS:
         print(f"WARNING: {allocated_cpus} CPUs allocated but {SOLVER_THREADS} solver threads requested")
@@ -155,12 +203,19 @@ def main() -> None:
         vrp_mip_gap=VRP_MIP_GAP,
         threads=SOLVER_THREADS,
         lp_method=LP_METHOD,
+        precomputed_routing=precomputed,
     )
     t0, c0 = time.perf_counter(), time.process_time()
     optimizer = Optimizer(instance=instance, params=params)
     routing_wall_time, routing_cpu_time = time.perf_counter() - t0, time.process_time() - c0
     vrp_log = [dict(record) for record in optimizer.vrp_solver.solve_log]
     print(f"routing {routing_wall_time:.1f} s; VRP log {vrp_log}")
+    load_wall_time = None
+    if source is not None:  # the routing times are the source job's; this job only rebuilt the routes
+        load_wall_time = routing_wall_time
+        routing_wall_time = source["timing"]["routing_wall_time"]
+        routing_cpu_time = source["timing"]["routing_cpu_time"]
+        vrp_log = source["timing"]["vrp_solves"]
 
     environment = utils.runtime_environment()
     environment["cpu_model"] = cpu_model()
@@ -170,7 +225,9 @@ def main() -> None:
 
     results_path = results_dir / f"job_{args.job_id}"
     results_path.mkdir(parents=True, exist_ok=True)
-    save_path = results_path / f"job_{args.job_id}.json.gz"
+    save_path = results_path / (
+        f"job_{args.job_id}_{args.method}.json.gz" if args.method else f"job_{args.job_id}.json.gz"
+    )
     manifest = json.loads((args.instances / "MANIFEST.json").read_text())
 
     job_payload = utils.JobPayload(
@@ -198,10 +255,10 @@ def main() -> None:
                 "vrp_mode": VRP_MODE,
                 "vrp_time_limit_seconds": VRP_TIME_LIMIT_SECONDS,
                 "vrp_mip_gap": VRP_MIP_GAP,
-                "method_time_limit_seconds": METHOD_TIME_LIMIT_SECONDS,
+                "method_time_limit_seconds": args.method_time_limit,
                 "lp_method": LP_METHOD,
                 "solver_threads": SOLVER_THREADS,
-                "methods": METHODS,
+                "methods": methods,
             },
         },
         instance={
@@ -225,10 +282,12 @@ def main() -> None:
             "routing_wall_time": routing_wall_time,
             "routing_cpu_time": routing_cpu_time,
             "vrp_solves": vrp_log,
+            "routes_from": None if source is None else str(source_path),
+            "routes_load_wall_time": load_wall_time,
         },
     )
 
-    for method in METHODS:
+    for method in methods:
         options = SolverOptions(
             strategy=method,
             structured_farmer_payments=False,
@@ -237,7 +296,7 @@ def main() -> None:
             pay_unmatched=False,
             seed=optimizer_seed,
             stabilize_final_solution=False,
-            time_limit_seconds=METHOD_TIME_LIMIT_SECONDS,
+            time_limit_seconds=args.method_time_limit,
         )
         print(f"Solving {method}...")
         t0, c0 = time.perf_counter(), time.process_time()
@@ -256,7 +315,7 @@ def main() -> None:
             f"{summary.platform_solve_result.platform_profit:.0f}"
             if summary.platform_solve_result is not None else "none (no solution within limit)"
         )
-        print(f"Saved {method} ({job_payload.n_runs}/{len(METHODS)}): {summary.termination}, "
+        print(f"Saved {method} ({job_payload.n_runs}/{len(methods)}): {summary.termination}, "
               f"{wall_time:.1f} s, profit {profit}, rel gap {summary.rel_gap:.2e}")
         if summary.efficient_wall_time is not None:
             print(f"  efficient (root of {method}): profit {summary.forced_lower_bound:.0f}, "

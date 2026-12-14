@@ -178,3 +178,34 @@ What changed in the code and data for the mill robustness runs, the scaling expe
 ## 7. Tests
 - Smoke tests: the case-study, fractional and scaling runners on one instance each, and `check_runs` on the existing `results/case_study_v2`.
 - Full test suite (`pytest tests`): 35 passed (12 Dec 2026, 30 min), with all the library changes above in place.
+
+## 8. One-method scaling jobs and the search time limit (15 December 2026)
+
+Why: in scaling v5, `paper_bnb` ran about 22 h on an 8 h limit on the largest instances, and the four methods share one 36 h Slurm task, so methods 3–4 of tasks 78–96 could not finish. Default behaviour is otherwise unchanged; a solve that ends before its time limit gives exactly the same result as before (checked below).
+
+### Time limit enforced inside a node (`optimization/optimizer.py`)
+- Before, the search clock was read only between LP solves and separation rounds, so one long LP solve or one separation round (the route oracle for every intermediary and historical set) could run far past `SolverOptions.time_limit_seconds`.
+- `_optimize_lp`: inside an interruptible search with a finite limit, Gurobi's `TimeLimit` is set to the time left. A solve that reaches it raises `SearchTimeLimit`, and its non-optimal solution is not used. The model's previous `TimeLimit` is restored afterwards. Outside an interruptible search, nothing changes.
+- `_separate_stability_cuts`: checks the clock before every route-oracle call. The overrun is now at most one oracle call.
+- An abandoned node is discarded as before; the incumbent and bound stay valid.
+
+### Saved VRP solution (`optimization/options.py`, `optimizer.py`)
+- `OptimizerParams.precomputed_routing` (capacity mode only): a `GurobiVRPSolver.solve_log` record with `routes`, `objective` and `best_bound`. It is used instead of solving the VRP.
+- The routes are rebuilt from their farmer ids (tree order, as the VRP solver does). The optimizer raises an error if they do not cover every farmer exactly once, or do not reproduce the saved route costs and objective.
+- The record is appended to the VRP log, flagged `precomputed`.
+
+### One method per job (`experiments/scaling`)
+- `case_study_scaling.py --method M --routes-from DIR`: runs only M, reusing the VRP solution saved in `DIR/job_<id>/job_<id>.json.gz`. The result goes to `job_<id>/job_<id>_<M>.json.gz`, with `timing.routes_from`. The routing times are copied from the source file.
+- The source file's instance SHA-256, mill, VRP mode, tree terminals, ε̄ and fixed-cost factor must match.
+- `case_study_scaling_method.sbatch PAIRS ROUTES_FROM RESULTS`: one "JOB_ID METHOD" line of PAIRS per array task, `--time=10:00:00`. The Slurm limit is only a backstop.
+- `missing_pairs.py ROUTES_FROM METHODS_DIR [--overrun S]` lists the pairs not yet saved. With `--overrun`, it also lists runs that overran their limit by more than S seconds.
+
+### Checks
+- `tests/test_scaling_split.py` (slow, 4 tests):
+  - Saved routes give the same routing state and identical results for all four methods.
+  - Tampered costs or a missing farmer are rejected.
+  - With the route oracle slowed to 0.2 s, a 1 s limit stops `paper_bnb` within one oracle call. Without the new check, it ran 2.8 s.
+  - An LP started with no time left raises `SearchTimeLimit` and restores `TimeLimit`.
+- Local equivalence on scaling tasks, compared field by field except timings (payments, bound trajectories, oracle calls, matched sets):
+  - code before this change against this code;
+  - the four-method job against one-method jobs from its saved routes.

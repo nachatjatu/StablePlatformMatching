@@ -44,8 +44,19 @@ class OptimizerParams:
     # default may race LP algorithms (concurrent), so degenerate LPs can return different
     # optimal vertices from run to run; a single method (e.g. 1 = dual simplex) is repeatable.
     lp_method: int | None = None
+    # capacity VRP mode only: a VRP solution saved by an earlier run, used instead of solving
+    # the VRP. {"routes": [{"farmers": [farmer ids], "cost": float, ...}, ...], "objective":
+    # float, "best_bound": float} (a record of GurobiVRPSolver.solve_log); the routes are rebuilt
+    # from their farmer ids and must reproduce the saved costs (Optimizer raises otherwise)
+    precomputed_routing: Mapping | None = None
 
     def __post_init__(self) -> None:
+        if self.precomputed_routing is not None:
+            if self.vrp_mode != "capacity":
+                raise ValueError("precomputed_routing requires vrp_mode='capacity'")
+            missing = {"routes", "objective", "best_bound"} - set(self.precomputed_routing)
+            if missing:
+                raise ValueError(f"precomputed_routing is missing {sorted(missing)}")
         if type(self.verbose) is not bool:
             raise TypeError("verbose must be bool")
         if self.lp_method is not None and (
