@@ -52,6 +52,7 @@ export GUROBI_THREADS=$SLURM_CPUS_PER_TASK
 export PYTHONUNBUFFERED=1
 export PYTHONHASHSEED=0
 
+RESULTS_ROOT=${RESULTS_ROOT:-results}  # e.g. --export=ALL,RESULTS_ROOT=results/bestfirst
 VARIANTS=("$@")
 [ ${#VARIANTS[@]} -eq 0 ] && VARIANTS=(rate hinge nolandcover q080 q090 q110)
 status=0
@@ -59,10 +60,10 @@ for v in "${VARIANTS[@]}"; do
   echo "=== variant $v"
   if [ -z "$MILL" ]; then
     python3 experiments/case_study/run_case_study.py $SLURM_ARRAY_TASK_ID --kappa1 \
-      --instances data/case_study_instances_v2_$v --results results/sens_v2_$v || status=1
+      --instances data/case_study_instances_v2_$v --results $RESULTS_ROOT/sens_v2_$v || status=1
   else
     python3 experiments/case_study/run_case_study.py $SLURM_ARRAY_TASK_ID --kappa1 --mill $MILL \
-      --instances data/case_study_instances_v2_${v}_mills --results results/sens_v2_${v}_${MILL} || status=1
+      --instances data/case_study_instances_v2_${v}_mills --results $RESULTS_ROOT/sens_v2_${v}_${MILL} || status=1
   fi
 done
 exit $status

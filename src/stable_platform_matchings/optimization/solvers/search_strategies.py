@@ -373,6 +373,7 @@ def solve_paper_bnb(
     optimizer: OptimizerProtocol, 
     max_violation_branching: bool,
     ignore_degeneracy: bool = False,
+    node_selection: str = "best_bound",
 ) -> None:
     """
     Conducts one solve using the paper's branch-and-bound algorithm (§3.2): one
@@ -386,6 +387,10 @@ def solve_paper_bnb(
         ignore_degeneracy (bool): read the violations from the upper-bound LP's own optimal
             solution, without the min-intermediary-welfare re-optimization, and break ties in
             the largest violation at random (`paper_bnb_random_v2`; see solve_branch_paper_bnb).
+        node_selection (str): "best_bound" (default) processes the active node with the highest
+            upper bound next, i.e. the largest gap to the shared incumbent (best-first); ties go
+            to the node that became active first. "violation" processes the node whose
+            branching candidate has the largest violation (the rule before December 2026).
 
     Raises:
         RuntimeError: no primal solution found.
@@ -496,10 +501,14 @@ def solve_paper_bnb(
 
             break
 
-        # choose max branch using max intermediary profit criterion
-        max_branch = max(
-            active_branches, key=lambda branch: branch.intermediary_profits[branch.branch_on]
-        )
+        # choose the next node: best-first (highest upper bound = largest gap to the shared
+        # incumbent; max() keeps the first of tied nodes), or the largest branching violation
+        if node_selection == "best_bound":
+            max_branch = max(active_branches, key=lambda branch: branch.upper_bound)
+        else:
+            max_branch = max(
+                active_branches, key=lambda branch: branch.intermediary_profits[branch.branch_on]
+            )
 
         # update global upper bound using max upper bound from active branches
         current_max_upper_bound = -float("inf")

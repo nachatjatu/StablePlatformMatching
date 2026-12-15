@@ -127,6 +127,10 @@ def main() -> None:
         if saved_mill != instance.mill.id:
             raise SystemExit(f"{save_path} was solved with mill {saved_mill!r}, this run uses "
                              f"{instance.mill.id!r}: use another --results directory")
+        saved_nodes = job["constants"].get("node_selection", "violation")  # files without it used violation
+        if saved_nodes != cs.NODE_SELECTION:
+            raise SystemExit(f"{save_path} was solved with node_selection {saved_nodes!r}, this run uses "
+                             f"{cs.NODE_SELECTION!r}: use another --results directory")
         print(f"Resuming {name}: {len(job['runs'])} scenarios already saved", flush=True)
     else:
         job = None
@@ -151,6 +155,7 @@ def main() -> None:
                 "instance_dir": str(args.instances),
                 "check_scenarios": sorted(CHECK_SCENARIOS),
                 "mill": {"id": instance.mill.id, "location": list(instance.mill.location)},
+                "node_selection": cs.NODE_SELECTION,
             },
             "instance": {
                 "name": name, "index": args.index, "day": prov["date"], "seed": seed,

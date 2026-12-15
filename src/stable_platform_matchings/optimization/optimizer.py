@@ -282,11 +282,14 @@ class Optimizer:
         if self.options.strategy == "lagrangian_bnp":
             solve_lagrangian_bnp(self)
         elif self.options.strategy == "paper_bnb_random":
-            solve_paper_bnb(self, max_violation_branching=False)
+            solve_paper_bnb(self, max_violation_branching=False,
+                            node_selection=self.options.node_selection)
         elif self.options.strategy == "paper_bnb_random_v2":
-            solve_paper_bnb(self, max_violation_branching=True, ignore_degeneracy=True)
+            solve_paper_bnb(self, max_violation_branching=True, ignore_degeneracy=True,
+                            node_selection=self.options.node_selection)
         elif self.options.strategy == "paper_bnb":
-            solve_paper_bnb(self, max_violation_branching=True)
+            solve_paper_bnb(self, max_violation_branching=True,
+                            node_selection=self.options.node_selection)
         elif self.options.strategy == "npm_capped":
             solve_npm(self, capped=True)
         elif self.options.strategy == "npm_uncapped":

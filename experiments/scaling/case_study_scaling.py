@@ -136,6 +136,9 @@ def main() -> None:
                         help="run only this method (saved as job_<id>_<method>.json.gz)")
     parser.add_argument("--routes-from", type=Path, default=None,
                         help="results dir whose job_<id>/job_<id>.json.gz VRP solution is reused")
+    parser.add_argument("--node-selection", choices=("best_bound", "violation"), default="best_bound",
+                        help="paper_bnb* node selection: best_bound (default, best-first) or violation "
+                             "(the rule before December 2026)")
     parser.add_argument("--method-time-limit", type=float, default=METHOD_TIME_LIMIT_SECONDS,
                         help=argparse.SUPPRESS)  # testing only
     args = parser.parse_args()
@@ -259,6 +262,7 @@ def main() -> None:
                 "lp_method": LP_METHOD,
                 "solver_threads": SOLVER_THREADS,
                 "methods": methods,
+                "node_selection": args.node_selection,
             },
         },
         instance={
@@ -297,6 +301,7 @@ def main() -> None:
             seed=optimizer_seed,
             stabilize_final_solution=False,
             time_limit_seconds=args.method_time_limit,
+            node_selection=args.node_selection,
         )
         print(f"Solving {method}...")
         t0, c0 = time.perf_counter(), time.process_time()

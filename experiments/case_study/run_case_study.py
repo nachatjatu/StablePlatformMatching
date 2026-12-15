@@ -131,6 +131,10 @@ SPREAD_BASE = "all"
 # out by S5: data/case_study_v2_coverage.json) | collecting (trucks with farmers that day; no file needed)
 ACTIVE = "covered"
 ACTIVES = ("covered", "collecting")
+# paper_bnb node selection (--node-selection): best_bound = best-first (§4.1); violation = the rule
+# used before December 2026 (results files without the key used it)
+NODE_SELECTION = "best_bound"
+NODE_SELECTIONS = ("best_bound", "violation")
 SPREAD_BASES = ("all", "covered", "collecting")
 
 EPS_BARS = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]
@@ -290,6 +294,7 @@ def options(strategy: str, seed: int) -> SolverOptions:
         pay_unmatched=False,
         seed=seed,
         stabilize_final_solution=strategy == "paper_bnb",
+        node_selection=NODE_SELECTION,
     )
 
 
@@ -535,7 +540,7 @@ def add_npm_capped(src_dir: Path, name: str, instance: Instance, n: dict[str, fl
 # ---------------------------------------------------------------------------------------- main
 
 def main() -> None:
-    global INSTANCE_DIR, RESULTS_DIR, TREE_TERMINALS, MILL, RESTRICT, SPREAD_BASE, ACTIVE
+    global INSTANCE_DIR, RESULTS_DIR, TREE_TERMINALS, MILL, RESTRICT, SPREAD_BASE, ACTIVE, NODE_SELECTION
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("index", nargs="?", type=int, help="instance index in sorted order")
     parser.add_argument("--describe", nargs="+", metavar="INSTANCE",
@@ -565,7 +570,11 @@ def main() -> None:
                              "covered, collecting (module docstring)")
     parser.add_argument("--active", choices=ACTIVES, default="covered",
                         help="trucks --restrict treats as active: covered (default) or collecting")
+    parser.add_argument("--node-selection", choices=NODE_SELECTIONS, default=NODE_SELECTION,
+                        help="paper_bnb node selection: best_bound (default, best-first) or violation "
+                             "(the rule before December 2026)")
     args = parser.parse_args()
+    NODE_SELECTION = args.node_selection
     RESTRICT = args.restrict
     ACTIVE = args.active
     # default base = the market: all, except under drop (the active trucks)
@@ -663,6 +672,10 @@ def main() -> None:
         if RESTRICT != "none" and saved_active != ACTIVE:
             raise SystemExit(f"{save_path} was solved with --active {saved_active}, this run uses "
                              f"{ACTIVE}: use another --results directory")
+        saved_nodes = saved["constants"].get("node_selection", "violation")  # files without it used violation
+        if saved_nodes != NODE_SELECTION:
+            raise SystemExit(f"{save_path} was solved with --node-selection {saved_nodes}, this run uses "
+                             f"{NODE_SELECTION}: use another --results directory")
         if saved_restrict != RESTRICT:
             raise SystemExit(f"{save_path} was solved with --restrict {saved_restrict}, this run uses "
                              f"{RESTRICT}: use another --results directory")
@@ -713,6 +726,7 @@ def main() -> None:
             "mill": {"id": instance.mill.id, "location": list(instance.mill.location)},
             "restrict": RESTRICT, "spread_base": SPREAD_BASE, "active": ACTIVE if RESTRICT != "none" else None,
             "coverage": None if RESTRICT == "none" else str(COVERAGE_PATH),
+            "node_selection": NODE_SELECTION,
         },
         instance={
             # v1.3: an observed day, no cycle; its date stands for the day and every source day

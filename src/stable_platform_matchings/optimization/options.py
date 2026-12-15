@@ -13,6 +13,7 @@ SolverStrategy = Literal[
     "paper_bnb", "paper_bnb_random", "paper_bnb_random_v2", "lagrangian_bnp",
     "npm_capped", "npm_uncapped", "enumeration", "efficient"
 ]
+NODE_SELECTIONS = frozenset({"best_bound", "violation"})
 SOLVER_STRATEGIES = frozenset({
     "paper_bnb", "paper_bnb_random", "paper_bnb_random_v2", "lagrangian_bnp",
     "npm_capped", "npm_uncapped", "enumeration", "efficient"
@@ -209,6 +210,11 @@ class SolverOptions:
     # wall-clock limit (seconds) on the search; on reaching it, the search stops and keeps its
     # incumbent and best upper bound (InstanceSummary.termination = "time_limit")
     time_limit_seconds: float = float("inf")
+    # node selection in paper_bnb / paper_bnb_random: "best_bound" processes the active node with the
+    # highest upper bound (best-first, §4.1: the queue prioritized by optimality gap); "violation",
+    # the rule used before December 2026, the node whose branching candidate has the largest
+    # violation. Both are exact; only the order of the search differs.
+    node_selection: str = "best_bound"
     # intermediaries whose worst-case deviation route mix (the duals of their stability
     # cuts) is recorded on each primary result; empty records nothing
     record_deviation_routes: tuple[str, ...] = ()
@@ -236,6 +242,11 @@ class SolverOptions:
 
         if self.strategy not in SOLVER_STRATEGIES:
             raise ValueError(f"Unsupported strategy: {self.strategy}")
+
+        if self.node_selection not in NODE_SELECTIONS:
+            raise ValueError(
+                f"node_selection must be one of {sorted(NODE_SELECTIONS)}, got {self.node_selection!r}"
+            )
 
         if (
             not isinstance(self.time_limit_seconds, Real)

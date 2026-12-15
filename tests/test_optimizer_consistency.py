@@ -131,6 +131,27 @@ def test_strategies_agree(setup):
     assert optimum > profit["efficient"] + tol
 
 
+@pytest.mark.parametrize("strategy", ["paper_bnb", "paper_bnb_random", "paper_bnb_random_v2"])
+def test_node_selection_rules_agree(setup, strategy):
+    """Best-first (default) and the pre-December-2026 violation rule only reorder the search:
+    both prove the same optimum."""
+    optimizer, _, epsilons, tol = setup
+    profit = {}
+    for rule in ["best_bound", "violation"]:
+        summary = optimizer.solve(options(strategy, node_selection=rule), epsilons=epsilons)
+        assert summary.termination != "time_limit", (strategy, rule)
+        profit[rule] = summary.platform_solve_result.platform_profit
+    assert profit["best_bound"] == pytest.approx(profit["violation"], abs=tol)
+
+
+def test_node_selection_is_validated():
+    from stable_platform_matchings.optimization.options import SolverOptions
+
+    assert SolverOptions(strategy="paper_bnb").node_selection == "best_bound"
+    with pytest.raises(ValueError, match="node_selection"):
+        SolverOptions(strategy="paper_bnb", node_selection="depth_first")
+
+
 def test_fleets_smaller_than_the_cheapest_fleet():
     """With no truck fixed cost the cheapest fleet has more trucks than capacity requires;
     with fixed costs added, a smaller fleet is cheapest, and the min-cost oracle must find it."""
