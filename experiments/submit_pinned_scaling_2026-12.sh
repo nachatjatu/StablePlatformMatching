@@ -7,23 +7,26 @@
 # pinned to one processor type (Slurm --constraint), reusing each day's saved VRP solution
 # (--routes-from), so only the timed search is repeated. Results record the processor (cpu_model).
 #
-# Scope (400 tasks, default): all four methods (npm_capped, paper_bnb, paper_bnb_random, lagrangian_bnp) on
-# all 100 days, so every scaling number (runtimes, reach, and the upper bounds behind the NPM gap bounds)
-# comes from one processor type. The minimum-cost heuristic is timed inside every run (efficient_wall_time).
-# Cost from the earlier runs: ~2,050 task-hours at 4 CPUs (~8,200 CPU-hours), most of it the exact methods
-# at the 8 h limit on the large days. EXACT_JOBS=49 restricts the exact methods to |T| <= 75 (jobs 0-49;
-# npm_capped alone on the rest; 250 tasks, ~3,400 CPU-hours).
+# Scope (500 tasks, default): five methods on all 100 days, so every scaling number (runtimes, reach, and
+# the upper bounds behind the NPM gap bounds) comes from one processor type: npm_capped, paper_bnb,
+# paper_bnb_random, lagrangian_bnp, and paper_bnb_random_v2 (largest violation of the LP's own solution,
+# random ties, no min-W^T re-optimization: §3.2's "random tie-breaking and that ignores degeneracy"
+# alternative, to test the speedup claimed for the paper's rule). The minimum-cost heuristic is timed inside
+# every run (efficient_wall_time). Cost from the earlier runs: ~2,600 task-hours at 4 CPUs (~10,400
+# CPU-hours; paper_bnb_random_v2 estimated at paper_bnb's cost), most of it the exact methods at the 8 h
+# limit on the large days. EXACT_JOBS=49 restricts the exact methods to |T| <= 75 (jobs 0-49; npm_capped
+# alone on the rest; 300 tasks).
 #
 # Pairs are listed longest first (exact methods on the largest days), so the throttle packs well.
 # THROTTLE caps the slots the run holds (the rest of the per-user CPU limit stays free for other jobs).
 #
 # Submit from a clean checkout with .venv and data/ in place and modules loaded:
 #   ROUTES_FROM=$SCRATCH/<clone with the v5 runs>/results/case_study_scaling_v5 DRY_RUN=1 bash experiments/submit_pinned_scaling_2026-12.sh
-#   ROUTES_FROM=... SMOKE=1 bash experiments/submit_pinned_scaling_2026-12.sh   # 2 short tasks
+#   ROUTES_FROM=... SMOKE=1 bash experiments/submit_pinned_scaling_2026-12.sh   # 3 short tasks (day 0)
 #   ROUTES_FROM=... bash experiments/submit_pinned_scaling_2026-12.sh
 # Knobs (environment variables):
 #   CONSTRAINT=CPU_SKU:7502   Slurm feature every task requires (one processor type)
-#   EXACT_JOBS=99             jobs 0..EXACT_JOBS get all four methods, the rest npm_capped only
+#   EXACT_JOBS=99             jobs 0..EXACT_JOBS get all five methods, the rest npm_capped only
 #   THROTTLE=64               most tasks running at once (x 4 CPUs)
 #   NICE=0                    Slurm nice value
 #   ROOT=results/pinned       results go to $ROOT/case_study_scaling_v5_methods
@@ -59,10 +62,10 @@ PAIRS=$ROOT/scaling_pairs_pinned.txt
 [ "$SMOKE" = 1 ] && PAIRS=$ROOT/scaling_pairs_pinned_smoke.txt
 {
   if [ "$SMOKE" = 1 ]; then
-    printf '0 npm_capped\n0 paper_bnb\n'
+    printf '0 npm_capped\n0 paper_bnb\n0 paper_bnb_random_v2\n'
   else
     for j in $(seq "$EXACT_JOBS" -1 0); do
-      for m in lagrangian_bnp paper_bnb paper_bnb_random npm_capped; do echo "$j $m"; done
+      for m in lagrangian_bnp paper_bnb paper_bnb_random paper_bnb_random_v2 npm_capped; do echo "$j $m"; done
     done | sort -k1,1nr -s
     if [ "$EXACT_JOBS" -lt 99 ]; then
       for j in $(seq 99 -1 $((EXACT_JOBS + 1))); do echo "$j npm_capped"; done

@@ -22,6 +22,11 @@ same Optimizer:
     paper_bnb_random  the same B&B, branching on a random violator of the min-W^T solution
     lagrangian_bnp    the Lagrangian branch-and-price benchmark (§4.1)
 
+Also available with --method only (not in the default list): paper_bnb_random_v2, the same B&B
+branching on the largest violation of the upper-bound LP's own solution, ties broken at random,
+with no min-W^T re-optimization (the alternative "with random tie-breaking and that ignores
+degeneracy" of §3.2). Its root also records the efficient heuristic.
+
 The efficient-matching heuristic (§4.3: fix the minimum-cost matching, optimize payments) is not run
 separately: it is exactly the first step of the B&B root (initialize the root, then the
 forced-lower-bound solve on its minimum-cost matching, with the same routing). paper_bnb and
@@ -108,6 +113,8 @@ SOLVER_THREADS = 4
 # the heuristic first (saved even if a B&B runs long), then the paper's B&B, then the benchmark.
 # efficient is not a method here: it is read from paper_bnb's and paper_bnb_random's root (docstring)
 METHODS = ["npm_capped", "paper_bnb", "paper_bnb_random", "lagrangian_bnp"]
+# runnable one at a time with --method (one-method jobs), but not part of the default four-method run
+EXTRA_METHODS = ["paper_bnb_random_v2"]
 
 
 def default_results_dir(mill: str) -> Path:
@@ -132,7 +139,7 @@ def main() -> None:
     parser.add_argument("--instances", type=Path, default=INSTANCE_DIR)
     parser.add_argument("--results", type=Path, default=None,
                         help="default results/case_study_scaling (mill_main), else results/case_study_scaling_<mill>")
-    parser.add_argument("--method", choices=METHODS, default=None,
+    parser.add_argument("--method", choices=METHODS + EXTRA_METHODS, default=None,
                         help="run only this method (saved as job_<id>_<method>.json.gz)")
     parser.add_argument("--routes-from", type=Path, default=None,
                         help="results dir whose job_<id>/job_<id>.json.gz VRP solution is reused")
