@@ -314,6 +314,8 @@ def fig2_matching(run: Run, annot=(4.0, 6.5)):
 # The paper's Figure 2 (no y_eff in the text, so the layout-2 axes are in words)
 LAYOUT2_X = "Fixed-cost rank relative to\nminimum-cost matching"
 LAYOUT2_Y = r"Deviation potential $\rho_t$ (tons)"
+EPS_LABEL_2 = "Mean ambiguity level\n" + r"$\bar\epsilon$ (tons)"   # two-line x labels, as LAYOUT2_X
+COST_LABEL_2 = "Cost spread\n" + r"$\kappa_{\mathrm{cost}}$"
 
 
 def fig2_paper(run: Run, stacked: bool = False, annot=5.5):
@@ -337,7 +339,7 @@ def fig2_paper(run: Run, stacked: bool = False, annot=5.5):
         axes = [fig.add_subplot(gl[0, 0])]
         axes.append(fig.add_subplot(gl[0, 1], sharey=axes[0]))
         vmax = max(t.values.max() for t in left)
-        for ax, t, xl in zip(axes, left, [EPS_LABEL, COST_LABEL]):
+        for ax, t, xl in zip(axes, left, [EPS_LABEL_2, COST_LABEL_2]):
             im = _ineff_heat(ax, t, vmax, annot=annot)
             ax.set_xlabel(xl)
         axes[1].tick_params(axis="y", labelleft=False)
