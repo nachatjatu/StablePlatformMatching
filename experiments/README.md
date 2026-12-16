@@ -24,9 +24,10 @@ The cluster commands are at the top of each `.sbatch` file.
   Wave 2 (same script): the 18 pipeline-sensitivity runs `sens_v2_*` (+ `sensitivity_kappa1*.csv`, rebuilt
   with `experiments/case_study/sensitivity.py`, chosen = the best-first main run of that mill) and the three
   payments-only re-solves at y_eff `case_study_v2*_eff_welfare`. They also reproduce the earlier runs: the same
-  y* and y_ref, Pi* within 5e-6 IDR, welfare at y_eff within 1e-7 V. C6 flags one VRP on 2020-09-08 in
-  `sens_v2_nolandcover` and `sens_v2_nolandcover_mill_alt` that hit the 1,800 s limit at a 0.2% gap with the
-  same routing cost as before (the old mill_7 run proved it at 1,703 s).
+  y* and y_ref, Pi* within 5e-6 IDR, welfare at y_eff within 1e-7 V. On 2020-09-08 in
+  `sens_v2_nolandcover` and `sens_v2_nolandcover_mill_alt` the VRP hit the 1,800 s limit at a 0.2% gap; both
+  days were re-solved with a 14,400 s VRP limit (recorded in the files' constants), proved optimal, and
+  give the same results (Pi* within 2e-7 IDR, same y*). All 18 folders now pass C1-C6.
 - `case_study_scaling_v5` (VRP solutions; the old-rule B&B for the node-selection comparison) and
   `case_study_scaling_v5_methods` (npm_capped and lagrangian_bnp reruns): the scaling experiment.
 - `paper/`: numbers.tex, numbers.json, robustness.csv and the exported tables.

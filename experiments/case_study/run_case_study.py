@@ -603,7 +603,7 @@ def add_npm_capped(src_dir: Path, name: str, instance: Instance, n: dict[str, fl
 
 def main() -> None:
     global INSTANCE_DIR, RESULTS_DIR, TREE_TERMINALS, MILL, RESTRICT, SPREAD_BASE, ACTIVE, NODE_SELECTION, BROKEN, \
-        BROKEN_WEIGHT
+        BROKEN_WEIGHT, VRP_TIME_LIMIT_SECONDS
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("index", nargs="?", type=int, help="instance index in sorted order")
     parser.add_argument("--describe", nargs="+", metavar="INSTANCE",
@@ -641,7 +641,11 @@ def main() -> None:
                              "their status-quo truck (module docstring); default no cap")
     parser.add_argument("--broken-weight", choices=("tons", "farmers"), default="tons",
                         help="what the cap counts: tons (default) or farmers")
+    parser.add_argument("--vrp-time-limit", type=int, default=VRP_TIME_LIMIT_SECONDS, metavar="SECONDS",
+                        help=f"time limit of each routing MIP (default {VRP_TIME_LIMIT_SECONDS}); the MIP gap "
+                             "stays VRP_MIP_GAP, and a solve stopped by the limit shows in vrp_gaps")
     args = parser.parse_args()
+    VRP_TIME_LIMIT_SECONDS = args.vrp_time_limit
     NODE_SELECTION = args.node_selection
     BROKEN = args.max_broken_share
     BROKEN_WEIGHT = args.broken_weight
@@ -748,6 +752,10 @@ def main() -> None:
         if saved_nodes != NODE_SELECTION:
             raise SystemExit(f"{save_path} was solved with --node-selection {saved_nodes}, this run uses "
                              f"{NODE_SELECTION}: use another --results directory")
+        saved_limit = saved["constants"].get("vrp_time_limit_seconds")
+        if saved_limit != VRP_TIME_LIMIT_SECONDS:
+            raise SystemExit(f"{save_path} was solved with --vrp-time-limit {saved_limit}, this run uses "
+                             f"{VRP_TIME_LIMIT_SECONDS}: use another --results directory")
         saved_broken = saved["constants"].get("max_broken_share")
         if saved_broken != BROKEN:
             raise SystemExit(f"{save_path} was solved with --max-broken-share {saved_broken}, this run "
