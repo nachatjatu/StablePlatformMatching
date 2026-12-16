@@ -11,7 +11,11 @@
 # --vrp-time-limit 14400 s (4 h; the paper solves routing to a 1e-4 gap, and 2020-09-08 needed more than the
 # default 1800 s), so --time is 8 h: far more than a day needs unless a routing MIP is unusually hard.
 #
-# Results: $ROOT/case_study_v2_mill_main_kappa1_phiPPP_tons, PPP = 100 phi zero-padded (phi000 .. phi100).
+# Results: $ROOT/case_study_v2_mill_main_kappa1_phiPPP_<WEIGHT>, PPP = 100 phi zero-padded (phi000 .. phi100).
+#
+# WEIGHT=farmers counts broken relationships in farmers instead of tons (kept farmers >= ceil((1 - phi) |F|)).
+# phi = 0 and phi = 1 are the same under both weights (every farmer kept / no cap), so the farmers default is
+# phi = 0.1 .. 0.9 (9 x 124 = 1,116 tasks); the curves take phi = 0 and 1 from the tons folders.
 #
 # Submit from a checkout that has BOTH best-first node selection and the cap code (merged and committed,
 # protocol step P2), with .venv and data in place and modules loaded:
@@ -19,14 +23,20 @@
 #   SMOKE=1   bash experiments/submit_cap_2026-12.sh      # task 0 of every array (check the logs first)
 #   bash experiments/submit_cap_2026-12.sh                # everything
 # Knobs (environment variables):
-#   PHIS="0 0.1 ... 1"     the caps to submit (default: all eleven)
+#   WEIGHT=tons            what the cap counts: tons (default) or farmers
+#   PHIS="0 0.1 ... 1"     the caps to submit (default: all eleven for tons, 0.1 .. 0.9 for farmers)
 #   ROOT=results/cap       where the result folders go
 #   TIME=08:00:00          per-task time limit
 #   VRP_LIMIT=14400        time limit of each routing MIP (s)
 #   PYPATH=$PWD/src        exported as PYTHONPATH to every job (set PYPATH= to not export it)
 set -euo pipefail
 
-PHIS=${PHIS:-0 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 0.9 1}
+WEIGHT=${WEIGHT:-tons}
+case "$WEIGHT" in
+  tons)    PHIS=${PHIS:-0 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 0.9 1} ;;
+  farmers) PHIS=${PHIS:-0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 0.9} ;;
+  *) echo "WEIGHT must be tons or farmers"; exit 1 ;;
+esac
 ROOT=${ROOT:-results/cap}
 TIME=${TIME:-08:00:00}
 VRP_LIMIT=${VRP_LIMIT:-14400}
@@ -55,17 +65,18 @@ SUBMITTED=()
 for PHI in $PHIS; do
   P=$(printf '%03d' "$(python3 -c "print(round(100 * float('$PHI')))")")
   array="0-123"; [ "$SMOKE" = 1 ] && array=0
-  cmd=(sbatch --parsable --array="$array" --job-name="cap_$P" --export="$EXPORT" --time="$TIME"
+  J="cap_$P"; [ "$WEIGHT" = farmers ] && J="capf_$P"
+  cmd=(sbatch --parsable --array="$array" --job-name="$J" --export="$EXPORT" --time="$TIME"
        experiments/case_study/run_case_study.sbatch
        --instances "$I" --mill mill_main --kappa1
-       --max-broken-share "$PHI" --broken-weight tons --vrp-time-limit "$VRP_LIMIT"
-       --results "$ROOT/case_study_v2_mill_main_kappa1_phi${P}_tons")
+       --max-broken-share "$PHI" --broken-weight "$WEIGHT" --vrp-time-limit "$VRP_LIMIT"
+       --results "$ROOT/case_study_v2_mill_main_kappa1_phi${P}_${WEIGHT}")
   if [ "$DRY_RUN" = 1 ]; then
     echo "${cmd[*]}"
   else
     job=$("${cmd[@]}"); job=${job%%;*}
-    echo "submitted cap_$P: $job (array $array)"
-    SUBMITTED+=("cap_$P=$job")
+    echo "submitted $J: $job (array $array)"
+    SUBMITTED+=("$J=$job")
   fi
 done
 

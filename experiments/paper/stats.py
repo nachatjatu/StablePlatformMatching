@@ -509,7 +509,7 @@ M_HEADLINES = [  # (label, rows, column): the per-day value is the mean of `colu
     ("Π*/V at κ = 1, ε̄ = 3", lambda r: eps(r, 3), "profit_opt_share"),
     ("Π*/V at κ = 1, ε̄ = 9", lambda r: eps(r, 9), "profit_opt_share"),
     ("W_F/V at κ = 1, ε̄ = 3", lambda r: eps(r, 3), "WF_ref_share"),
-    ("share of the day's 144 instances that are inefficient", lambda r: r.runs, "inefficient"),
+    ("share of the day's 81 instances that are inefficient", lambda r: r.runs, "inefficient"),
     ("share of the day's 9 κ = 1 instances that are inefficient", k1, "inefficient"),
     ("efficiency loss / V over the day's inefficient instances", ineff, "efficiency_loss"),
     ("NPM within τ, over the day's inefficient instances",

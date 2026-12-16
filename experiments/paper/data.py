@@ -32,6 +32,9 @@ COVERAGE = REPO / "data" / "case_study_v2_coverage.json"
 
 TAU = 1e-5                                # efficient/inefficient threshold on (Pi* - Pi_eff) / V
 KEY = ["instance", "eps_bar", "kappa_dev", "kappa_cost"]
+# The paper uses kappa_dev, kappa_cost in {0.5, 1, 2}: the runs also solved 1.5, which every variant drops on load
+# (9 eps_bar x 3 x 3 = 81 parameter settings per day).
+KAPPAS = (0.5, 1.0, 2.0)
 # B&B results come from the best-first reruns (node_selection = "best_bound", December 2026, branch best-first):
 # results/bestfirst/<run>, tables in results/tables/bestfirst/<run>. They reproduce the earlier max-violation runs
 # (results/archive_maxviolation_2026-12/<run>) exactly: same Pi*, y*, y_ref and y_eff in every scenario, welfare to 1e-7 V.
@@ -124,6 +127,7 @@ def load_tables(name, label, folder, group, min_covered=None, tables=None) -> Ru
     if not (path / "runs.csv.gz").exists():
         raise FileNotFoundError(f"{path}: run build_tables.py on results/{folder}")
     runs = pd.read_csv(path / "runs.csv.gz", float_precision="round_trip")
+    runs = runs[runs.kappa_dev.isin(KAPPAS) & runs.kappa_cost.isin(KAPPAS)]
     runs = _derive(_restrict(runs, min_covered))
     return Run(name, label, "full", group, runs, tables=path)
 

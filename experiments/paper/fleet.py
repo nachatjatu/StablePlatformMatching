@@ -96,7 +96,7 @@ def table(run: data.Run) -> pd.DataFrame:
         out["k_cap"] = out.tons.map(capacity_bound)
         return out
     t = _raw(RAW[run.name])
-    return t[t.instance.isin(run.runs.instance.unique())].reset_index(drop=True)
+    return t.merge(run.runs[data.KEY], on=data.KEY).reset_index(drop=True)   # the variant's days and kappas
 
 
 def summary(runs: list[data.Run]) -> pd.DataFrame:

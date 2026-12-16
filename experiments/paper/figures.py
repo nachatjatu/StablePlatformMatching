@@ -319,23 +319,31 @@ LAYOUT2_Y = r"Deviation potential $\rho_t$ (tons)"
 def fig2_paper(run: Run, stacked: bool = False, annot=5.5):
     """One row: the two 'fraction inefficient' heatmaps and, on the right, layout 2 (share matched in y*) on all
     instances (stacked=False, version a) or on all instances above inefficient instances (stacked=True, version b).
-    Two colour scales: one for the fraction-inefficient pair, one for the layout-2 panel(s)."""
+    Two colour scales: one for the fraction-inefficient pair, one for the layout-2 panel(s). All panels and both
+    colour bars share one top and one bottom edge (a single grid, placed by hand, not constrained layout)."""
     left = _ineff_tables(run)
     samples = [("All Instances", False)] + ([("Inefficient Instances", True)] if stacked else [])
     tabs = {lab: match_tables(run, ineff) for lab, ineff in samples}
     right = {lab: s2.where(n2 >= MIN_OBS) for lab, (_, _, s2, n2) in tabs.items()}
+    nr = len(samples)
     with plt.rc_context(FRAME):
-        fig = plt.figure(figsize=(7.0, 2.9 if stacked else 2.4), layout="constrained")
-        sl, sr = fig.subfigures(1, 2, width_ratios=[1.75, 1.5], wspace=0.03)
-        axes = sl.subplots(1, 2, sharey=True)
+        fig = plt.figure(figsize=(7.0, 2.9 if stacked else 2.4))
+        # one outer row: [fraction-inefficient group | gap for the right panel's y labels | who-is-matched group]
+        bottom = 0.21 if stacked else 0.27
+        outer = fig.add_gridspec(1, 3, width_ratios=[2.2, 0.78, 1.75], wspace=0.0,
+                                 left=0.085, right=0.915, bottom=bottom, top=0.88)
+        gl = outer[0, 0].subgridspec(1, 3, width_ratios=[1.3, 0.8, 0.07], wspace=0.22)
+        gr = outer[0, 2].subgridspec(nr, 3, width_ratios=[1.55, 0.10, 0.07], wspace=0.05, hspace=0.25)
+        axes = [fig.add_subplot(gl[0, 0])]
+        axes.append(fig.add_subplot(gl[0, 1], sharey=axes[0]))
         vmax = max(t.values.max() for t in left)
         for ax, t, xl in zip(axes, left, [EPS_LABEL, COST_LABEL]):
             im = _ineff_heat(ax, t, vmax, annot=annot)
             ax.set_xlabel(xl)
+        axes[1].tick_params(axis="y", labelleft=False)
         axes[0].set_ylabel(DEV_LABEL)
-        sl.suptitle("Fraction Inefficient", fontsize=TITLE)
-        _colorbar(sl, im, axes, aspect=20)
-        axr = sr.subplots(len(samples), 1, sharex=True, squeeze=False)[:, 0]
+        _colorbar(fig, im, None, cax=fig.add_subplot(gl[0, 2]))
+        axr = [fig.add_subplot(gr[k, 0]) for k in range(nr)]
         vmax = max(np.nanmax(m.values) for m in right.values())
         for ax, (lab, _) in zip(axr, samples):
             im = _heat(ax, right[lab].values, vmax, annot - 0.5, origin="lower")
@@ -343,14 +351,20 @@ def fig2_paper(run: Run, stacked: bool = False, annot=5.5):
             ax.tick_params(axis="x", labelsize=7)
             if stacked:
                 ax.set_title(lab, fontsize=8)
+        for ax in axr[:-1]:
+            ax.tick_params(axis="x", length=0, labelbottom=False)
         axr[-1].set_xlabel(LAYOUT2_X)
         if stacked:
-            axr[0].tick_params(axis="x", length=0)
-            sr.supylabel(LAYOUT2_Y, fontsize=9)
+            fig.text(axr[0].get_position().x0 - 0.062, 0.5 * (bottom + 0.88), LAYOUT2_Y, rotation=90,
+                     ha="center", va="center", fontsize=9)
         else:
             axr[0].set_ylabel(LAYOUT2_Y)
-        sr.suptitle("Who Is Matched", fontsize=TITLE)
-        _colorbar(sr, im, axr, "Share matched", aspect=20)
+        _colorbar(fig, im, None, "Share matched", cax=fig.add_subplot(gr[:, 2]))
+        # group titles centred over each group's panels, at a common height
+        for group, title in [(axes, "Fraction Inefficient"), (axr, "Who Is Matched")]:
+            x0, x1 = group[0].get_position().x0, group[-1].get_position().x1
+            fig.text(0.5 * (x0 + x1), 0.88 + (0.075 if stacked else 0.04), title, ha="center", va="bottom",
+                     fontsize=TITLE)
     numbers = {"share_inefficient_kcost1": left[0], "share_inefficient_eps3": left[1]}
     numbers |= {f"{lab}: layout 2 {part}": t for lab, (_, _, s2, n2) in tabs.items()
                 for part, t in [("share", s2), ("count", n2)]}
