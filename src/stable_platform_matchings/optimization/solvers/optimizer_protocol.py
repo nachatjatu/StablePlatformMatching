@@ -1,0 +1,58 @@
+from typing import Mapping, Protocol
+
+from ...domain.instance import Instance
+from ...reporting.containers import BranchDualResult, BranchPrimalResult
+from ...reporting.printer import Printer
+from ..branch import Branch
+from ..options import OptimizerParams, SolverOptions, Tolerances
+from ..search_state import SearchState
+
+
+class OptimizerProtocol(Protocol):
+    """What the search strategies use of the Optimizer."""
+
+    # the state of the current solve: pools, bounds, incumbent, summary, counters
+    state: SearchState
+
+    options: SolverOptions
+    tol: Tolerances  # money tolerances, relative to the fruit value
+    params: OptimizerParams
+    output: Printer
+    instance: Instance
+    n_farmers: int
+    n_intermediaries: int
+
+    farmer_ids: list[str]
+    intermediary_ids: list[str]
+
+    het_costs: Mapping[str, float]
+
+    # set per solve, not at construction
+    epsilons: Mapping[str, float]
+    status_quo_quantities: dict[str, float]
+
+    INT_TOL = 1e-9
+
+    def initialize_branch(self, branch: Branch) -> bool: ...
+
+    def intermediary_set_cost(self, intermediary_set: frozenset[str]) -> float | None: ...
+
+    def solve_primal_for_branch(
+        self,
+        branch: Branch,
+        sol_type: str,
+        compute_intermediary_welfare: bool,
+        compute_farmer_welfare: bool
+    ) -> BranchPrimalResult: ...
+
+    def solve_dual_for_branch(
+        self,
+        branch: Branch,
+    ) -> BranchDualResult: ...
+
+    def exceeds_global_lb(self, value: float, tolerance: float) -> bool: ...
+
+    def record_summary(self) -> None: ...
+
+    def time_limit_reached(self) -> bool: ...
+
