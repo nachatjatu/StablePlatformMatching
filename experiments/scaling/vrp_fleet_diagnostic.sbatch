@@ -9,7 +9,7 @@
 #   mkdir -p logs/scaling_diagnostics
 #   sbatch experiments/scaling/vrp_fleet_diagnostic.sbatch 72 --trucks 48
 # Load required modules
-# Gurobi licence from Sherlock's token server; the module version matches the venv's gurobipy (requirements.txt).
+# Gurobi licence from the cluster's token server; the module version matches the venv's gurobipy (requirements.txt).
 ml gurobi/13.0.1
 ml python/3.12
 ml py-numpy/2.2.6

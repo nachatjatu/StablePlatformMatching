@@ -10,7 +10,7 @@
 # --time: 4 methods x 8 h + 4 h (one VRP 1 h + margin); in practice npm_capped takes minutes; directives must stay contiguous
 
 # Load required modules
-# Gurobi licence from Sherlock's token server; the module version matches the venv's gurobipy (requirements.txt).
+# Gurobi licence from the cluster's token server; the module version matches the venv's gurobipy (requirements.txt).
 ml gurobi/13.0.1
 ml python/3.12
 ml py-numpy/2.2.6

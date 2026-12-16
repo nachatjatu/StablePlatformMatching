@@ -1,7 +1,7 @@
 #!/bin/bash
 # Submit the December 2026 runs (RUNS_2026-12.md), shortest expected processing time first.
 #
-# Concurrency: Sherlock's QOS `normal` caps each user at 512 CPUs (checked 2026-12-12). Every task asks for
+# Concurrency: the cluster's QOS `normal` caps each user at 512 CPUs (checked 2026-12-12). Every task asks for
 # 4 CPUs, so at most 128 tasks run at once across ALL your jobs, runs 1-2 included. Slurm enforces this
 # itself, so the arrays carry no throttle and no dependencies. Whenever a slot frees, the scheduler starts
 # the highest-priority pending task. Gurobi is not a limit (token server: 4096 uses).

@@ -3,7 +3,7 @@ eps_bar = 1..9 (run_case_study.py --kappa1) on the chosen v2 instances and on ea
 
 For each instance set (a results directory; the chosen set may be the full 144-scenario run, only
 its kappa = 1 slice is read):
-    profit by eps_bar     sum over the days of Pi* (Rp) and its mean per day; share of days with Pi* > 0
+    profit by eps_bar     sum over the days of Pi* (Rp) and its mean per day; share of days with Pi* > 1e-7 V
     loss at eps_bar = 9   -sum Pi* at eps_bar = 9 when negative
     premium needed        the mean platform profit at eps_bar = 9 (mean over days of Pi*; the premium
                           needed is its negative), in Rp per day, also per ton and as a share of V
@@ -26,6 +26,7 @@ import numpy as np
 import pandas as pd
 
 K = 9.0  # truck capacity (t), as in the instances
+PROFIT_TOL = 1e-7  # a day is profitable when Pi* > PROFIT_TOL * V (V = the day's fruit value)
 
 
 def rows(name: str, results: Path) -> list[dict]:
@@ -60,6 +61,8 @@ def main() -> None:
     R = pd.DataFrame([r for kv in args.sets for r in rows(*(lambda k, v: (k, Path(v)))(*kv.split("=", 1)))])
     R["premium_rp_t"] = np.maximum(0.0, -R.profit) / R.tons
     R["premium_share_p"] = R.premium_rp_t / R.p
+    # profitable = Pi* above 1e-7 V: the solver returns Pi* ~ 1e-8 Rp (1e-16 V) on break-even days
+    R["profitable"] = R.profit > PROFIT_TOL * R.fruit_value
     R.to_csv(args.out, index=False)
     order = [kv.split("=", 1)[0] for kv in args.sets]
     g = R.groupby(["set", "eps_bar"])
@@ -69,8 +72,8 @@ def main() -> None:
     pd.set_option("display.width", 220)
     print("\nPlatform profit, sum over days (million Rp), by eps_bar")
     print((g.profit.sum().unstack() / 1e6).reindex(order).round(1).to_string())
-    print("\nShare of days with Pi* > 0")
-    print(g.profit.apply(lambda x: (x > 0).mean()).unstack().reindex(order).round(2).to_string())
+    print(f"\nShare of days with Pi* > {PROFIT_TOL:g} V")
+    print(g.profitable.mean().unstack().reindex(order).round(2).to_string())
     print("\nMean platform profit per day (thousand Rp), by eps_bar; the premium needed is -mean at eps_bar = 9")
     print((g.profit.mean().unstack() / 1e3).reindex(order).round(1).to_string())
     print("\nBreak-even price premium (Rp/t, total-based: sum max(0,-Pi*) / sum tons), by eps_bar")

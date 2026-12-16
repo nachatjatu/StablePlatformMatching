@@ -1,0 +1,69 @@
+#!/bin/bash
+# Broken-relationships cap: robustness check for the response letter (December 2026).
+# Protocol: InstancePipeline/PROTOCOL_Broken_Relationships.tex (v2).
+#
+# Grid: mill_main, the 124 v2 days, the kappa = 1 slice (--kappa1: kappa_dev = kappa_cost = 1,
+# eps_bar = 1..9, the same seeds as the main run), tons weight, phi = 0, 0.1, ..., 0.9, plus phi = 1
+# given explicitly (check B8: it must reproduce the best-first main run). One array of 124 tasks per phi;
+# each task solves one day under its 9 scenarios and saves after each, so resubmitting resumes it.
+# 11 x 124 = 1,364 tasks (under MaxSubmitPU 2000). Expected cost ~16 CPU-hours in total (the kappa = 1
+# slice of the main run takes ~1.6 h per phi; the slowest day ~6 min per phi uncapped), hence --time 2 h.
+#
+# Results: $ROOT/case_study_v2_mill_main_kappa1_phiPPP_tons, PPP = 100 phi zero-padded (phi000 .. phi100).
+#
+# Submit from a checkout that has BOTH best-first node selection and the cap code (merged and committed,
+# protocol step P2), with .venv and data in place and modules loaded:
+#   DRY_RUN=1 bash experiments/submit_cap_2026-12.sh      # print the sbatch commands, submit nothing
+#   SMOKE=1   bash experiments/submit_cap_2026-12.sh      # task 0 of every array (check the logs first)
+#   bash experiments/submit_cap_2026-12.sh                # everything
+# Knobs (environment variables):
+#   PHIS="0 0.1 ... 1"     the caps to submit (default: all eleven)
+#   ROOT=results/cap       where the result folders go
+#   TIME=02:00:00          per-task time limit
+#   PYPATH=$PWD/src        exported as PYTHONPATH to every job (set PYPATH= to not export it)
+set -euo pipefail
+
+PHIS=${PHIS:-0 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 0.9 1}
+ROOT=${ROOT:-results/cap}
+TIME=${TIME:-02:00:00}
+DRY_RUN=${DRY_RUN:-0}
+SMOKE=${SMOKE:-0}
+PYPATH=${PYPATH-$PWD/src}
+I=data/case_study_instances_v2_mills
+
+[ -f experiments/case_study/run_case_study.py ] || { echo "run from the repo root"; exit 1; }
+[ -d "$I" ] || { echo "missing $I (rsync it first)"; exit 1; }
+grep -q 'node_selection: str = "best_bound"' src/stable_platform_matchings/optimization/options.py \
+  || { echo "this checkout does not have best-first node selection (merge best-first first)"; exit 1; }
+grep -q 'max_broken_share' src/stable_platform_matchings/optimization/options.py \
+  || { echo "this checkout does not have the cap code"; exit 1; }
+grep -q '"vrp_gaps"' experiments/case_study/run_case_study.py \
+  || { echo "this checkout does not log vrp_gaps (commit the logging first)"; exit 1; }
+[ -z "$(git status --porcelain -- src experiments/case_study)" ] \
+  || { echo "uncommitted changes in src/ or experiments/case_study/: commit first (results record the commit)"; exit 1; }
+
+mkdir -p "$ROOT" logs/case_study/{out,err}
+EXPORT="ALL"; [ -n "$PYPATH" ] && EXPORT="$EXPORT,PYTHONPATH=$PYPATH"
+SUBMITTED=()
+
+for PHI in $PHIS; do
+  P=$(printf '%03d' "$(python3 -c "print(round(100 * float('$PHI')))")")
+  array="0-123"; [ "$SMOKE" = 1 ] && array=0
+  cmd=(sbatch --parsable --array="$array" --job-name="cap_$P" --export="$EXPORT" --time="$TIME"
+       experiments/case_study/run_case_study.sbatch
+       --instances "$I" --mill mill_main --kappa1
+       --max-broken-share "$PHI" --broken-weight tons
+       --results "$ROOT/case_study_v2_mill_main_kappa1_phi${P}_tons")
+  if [ "$DRY_RUN" = 1 ]; then
+    echo "${cmd[*]}"
+  else
+    job=$("${cmd[@]}"); job=${job%%;*}
+    echo "submitted cap_$P: $job (array $array)"
+    SUBMITTED+=("cap_$P=$job")
+  fi
+done
+
+if [ "$DRY_RUN" != 1 ]; then
+  printf '%s\n' "${SUBMITTED[@]}" > "logs/submitted_cap_$(date +%Y%m%d_%H%M%S).txt"
+  echo "job ids saved in logs/submitted_cap_*.txt; watch with: squeue -u \$USER -o '%.18i %.20j %.8T %.10M %R'"
+fi

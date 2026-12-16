@@ -13,9 +13,9 @@
 #          --src results/case_study_v2_mill_main --instances data/case_study_instances_v2_mills \
 #          --mill mill_main --results results/case_study_v2_mill_main_eff_welfare --check-opt
 
-# Licence setup only (Sherlock's token server). The solver is gurobipy 13.0.1 from the venv
+# Licence setup only (the cluster's Gurobi token server). The solver is gurobipy 13.0.1 from the venv
 # (requirements.txt); every result file records gurobi_library_version (12.0.3 for the v1.3 runs of 4d784e3).
-# Gurobi licence from Sherlock's token server; the module version matches the venv's gurobipy (requirements.txt).
+# Gurobi licence from the cluster's token server; the module version matches the venv's gurobipy (requirements.txt).
 ml gurobi/13.0.1
 ml python/3.12
 ml py-numpy/2.2.6

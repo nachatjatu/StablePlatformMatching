@@ -10,7 +10,7 @@ htmlcov/
 data/
 results/
 exp_4_heuristic/
-# venv may be a symlink (Sherlock), which ".venv/" does not match
+# venv may be a symlink (on the cluster), which ".venv/" does not match
 .venv
 # run logs stay on the machine that ran them (exp_14 logs are tracked)
 logs/*
@@ -22,3 +22,7 @@ ValentijnRoutes/
 
 # Gurobi licence files (secrets)
 *.lic
+
+# local-only notebooks: superseded notebooks and HTML exports (shared via the results packages)
+notebooks/archive/
+notebooks/html/

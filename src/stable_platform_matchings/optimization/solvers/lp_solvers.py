@@ -18,6 +18,9 @@ class GurobiVRPSolver:
     OBJ_TOL = 1.0
     OBJ_REL_TOL = 1e-6
     SEL_TOL = 0.5
+    # broken-relationships cap: slack on "kept >= min_kept" (in farmers or tons), so a cap equal to
+    # a float sum of tons (e.g. share 0: every ton kept) is not lost to rounding
+    KEPT_TOL = 1e-6
 
     def __init__(self, instance: Instance, verbose: bool = False) -> None:
         """
@@ -312,6 +315,159 @@ class GurobiVRPSolver:
         else:
             groups, status = None, "infeasible" if model.Status == gp.GRB.INFEASIBLE else "unknown"
         return {"status": status, "groups": groups, "runtime_seconds": model.Runtime}
+
+    def solve_named(
+        self,
+        named_costs: dict[str, float],
+        pool_costs: list[tuple[str, float]],
+        forced: set[str],
+        home: dict[str, str],
+        min_kept: float,
+        threads: int,
+        time_limit_seconds: int | float = 4 * 60 * 60,
+        mip_gap: float = 1e-4,
+        weights: dict[str, float] | None = None,
+    ) -> dict[str, object] | None:
+        """
+        Choose the matched trucks and their routes together, with at least `min_kept`
+        farmers picked up by their own status-quo truck (the broken-relationships cap).
+        With `weights` (farmer id -> weight, e.g. tons) the cap counts sum of weights kept
+        instead of farmers kept; min_kept is then in the same unit. A slack of KEPT_TOL applies.
+
+        Vehicles of two kinds share the farmers:
+            named   one slot per truck in `named_costs` (trucks that can keep a farmer, and
+                    the forced ones); a farmer f is kept iff the slot of home[f] carries it.
+            pool    anonymous slots for trucks that cannot keep anyone: slot j costs
+                    pool_costs[j][1] (sorted ascending) and is used only if slot j - 1 is
+                    (exact: any optimal solution using m pool trucks can use the m cheapest).
+        A used slot pays the truck fixed cost F plus its own cost (sigma_t - prize_t in the
+        oracle, 0 when the set is fixed); trucks in `forced` must be used.
+
+        The routing part of the objective is the plain VRP's (tree edges and F per truck),
+        so with min_kept = 0 the routing cost of a set equals the anonymous VRP's.
+
+        Returns:
+            dict | None: None if no solution meets the cap and the forced set; otherwise
+                trucks (matched ids), routes {truck id: Route}, routing_cost (edges + F per
+                truck: the analogue of C(k)), objective (routing_cost + the slot costs),
+                bound (proven lower bound on the objective), proven_optimal.
+        """
+        if self.instance.tree is None:
+            raise RuntimeError("graph tree not initialized.")
+        if sorted(cost for _, cost in pool_costs) != [cost for _, cost in pool_costs]:
+            raise ValueError("pool_costs must be sorted ascending")
+        if not forced <= set(named_costs):
+            raise ValueError("forced trucks must be named")
+
+        model = gp.Model("VRP_named")
+        model.setParam("OutputFlag", int(self.verbose))
+        model.setParam("Threads", threads)
+        model.setParam("TimeLimit", time_limit_seconds)
+        model.setParam("MIPGap", mip_gap)
+
+        farmer_ids = [farmer.id for farmer in self.instance.farmers]
+        # slots are integers (Gurobi flattens tuple keys): named trucks first, then the pool
+        named = list(named_costs)
+        slot_truck = named + [t for t, _ in pool_costs]
+        slot_cost = [named_costs[t] for t in named] + [cost for _, cost in pool_costs]
+        slots = list(range(len(slot_truck)))
+        named_slot = {t: i for i, t in enumerate(named)}
+        pool_slot = [len(named) + j for j in range(len(pool_costs))]
+
+        # x[s, f] is whether truck named s visits farmer f
+        x = model.addVars(slots, farmer_ids, vtype=gp.GRB.BINARY, name="visit")
+        n_edges = len(self.instance.tree_edges)
+        edge_vars = model.addVars(slots, range(n_edges), lb=0.0, ub=1.0, name="edge")
+        edge_to_index = {edge: index for index, edge in enumerate(self.instance.tree_edges)}
+        used = model.addVars(slots, lb=0.0, ub=1.0, name="used")
+
+        for s in slots:
+            for farmer in self.instance.farmers:
+                for edge in self.instance.root_edges[farmer.id]:
+                    # truck s can use edge only if s picks up from that farmer
+                    model.addConstr(edge_vars[s, edge_to_index[edge]] >= x[s, farmer.id])
+                # if s is not used then s cannot pick up
+                model.addConstr(used[s] >= x[s, farmer.id])
+            # a used truck picks up someone (so used is integral given x)
+            model.addConstr(gp.quicksum(x[s, f] for f in farmer_ids) >= used[s])
+            # truck s must respect its own capacity
+            model.addConstr(
+                gp.quicksum(x[s, farmer.id] * farmer.quantity for farmer in self.instance.farmers)
+                <= self.instance.truck_capacity_tons
+            )
+        # each farmer's fruit must be picked up
+        model.addConstrs(gp.quicksum(x[s, f] for s in slots) == 1 for f in farmer_ids)
+
+        # force certain intermediaries to be used
+        for t in forced:
+            model.addConstr(used[named_slot[t]] == 1)
+
+        # pooled trucks are those not observed but still participate -> sqq = 0
+        # trick: no names needed, they are otherwise interchangeable
+        # so Gurobi might as well just use the cheapest pooled trucks
+        # use truck j only if j - 1 is used
+        for j in range(1, len(pool_costs)):
+            model.addConstr(used[pool_slot[j]] <= used[pool_slot[j - 1]])
+
+        # the cap: farmers (or their weights) carried by their own truck's slot
+        w = {f: 1.0 for f in farmer_ids} if weights is None else weights
+        kept = gp.quicksum(w[f] * x[named_slot[home[f]], f] for f in farmer_ids
+                           if home[f] in named_slot)
+        model.addConstr(kept >= min_kept - GurobiVRPSolver.KEPT_TOL, "kept")
+
+        edge_costs = gp.quicksum(
+            2 * edge_vars[s, e] * self.instance.tree[edge[0]][edge[1]]["weight"]
+            * self.instance.truck_cost_per_m
+            for s in slots for e, edge in enumerate(self.instance.tree_edges)
+        )
+        truck_costs = gp.quicksum(used[s] * (self.instance.truck_fixed_cost + slot_cost[s])
+                                  for s in slots)
+        model.setObjective(edge_costs + truck_costs, gp.GRB.MINIMIZE)
+        model.optimize()
+
+        record = {"kind": "named", "n_named": len(named), "n_pool": len(pool_costs),
+                  "n_forced": len(forced), "min_kept": min_kept,
+                  "weighted": weights is not None, "status": int(model.Status),
+                  "runtime_seconds": model.Runtime, "time_limit_seconds": time_limit_seconds,
+                  "mip_gap_tolerance": mip_gap}
+        if model.Status == gp.GRB.INFEASIBLE:
+            # proven infeasible is an exact answer (e.g. a branch forcing in a truck the cap rules
+            # out), so it counts as proven: run_case_study's vrp_all_proven_optimal reads this flag
+            self.solve_log.append(record | {"proven_optimal": True, "infeasible": True, "objective": None})
+            return None
+        self._require_solution(model, "Named VRP")
+        proven_optimal = model.Status == gp.GRB.OPTIMAL
+        record.update(proven_optimal=proven_optimal, objective=model.ObjVal,
+                      best_bound=model.ObjBound, achieved_mip_gap=model.MIPGap)
+        self.solve_log.append(record)
+        if not proven_optimal:
+            print(f"WARNING: named VRP not proven optimal (status={model.Status}, "
+                  f"gap={model.MIPGap:.4%}); using incumbent.")
+
+        routes, slot_total = {}, 0.0
+        for s in slots:
+            farmers = [f for f in farmer_ids if x[s, f].X > GurobiVRPSolver.SEL_TOL]
+            if not farmers:
+                continue
+            routes[slot_truck[s]] = self.instance.calculate_tree_path(farmers)
+            slot_total += slot_cost[s]
+        routing_cost = sum(route.cost for route in routes.values())
+        objective = routing_cost + slot_total
+        tolerance = max(GurobiVRPSolver.OBJ_TOL, GurobiVRPSolver.OBJ_REL_TOL * abs(objective))
+        if abs(model.ObjVal - objective) > tolerance:
+            raise ValueError(f"Objective mismatch: {model.ObjVal} != {objective}")
+        n_kept = sum(w[f.id] for t, route in routes.items() for f in route.farmers
+                     if home[f.id] == t)
+        # rounding x to 0/1 can move a weighted sum by IntFeasTol x weights: check with 1e-4 of the total
+        if n_kept < min_kept - GurobiVRPSolver.KEPT_TOL - (0.0 if weights is None else 1e-4 * sum(w.values())):
+            raise ValueError(f"Named VRP keeps {n_kept} < {min_kept} "
+                             f"{'farmers' if weights is None else '(weighted)'}")
+        record["routes"] = [{"truck": t, "farmers": [f.id for f in r.farmers],
+                             "tons": float(r.total_quantity), "cost": float(r.cost)}
+                            for t, r in routes.items()]
+        return {"trucks": frozenset(routes), "routes": routes, "routing_cost": routing_cost,
+                "objective": objective, "bound": min(model.ObjBound, objective),
+                "proven_optimal": proven_optimal, "n_kept": n_kept}
 
     @staticmethod
     def _require_solution(model: gp.Model, context: str) -> None:

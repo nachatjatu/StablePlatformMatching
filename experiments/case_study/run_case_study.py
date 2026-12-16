@@ -74,6 +74,18 @@ Recorded in constants.spread_base; a results folder solved with another base is 
 for this set). covered (default): complete GPS, not left out by S5. collecting: trucks with farmers in the
 instance (a subset of covered; no coverage file needed). Under drop the default spread base follows it.
 Recorded in constants.active and instance.active.
+
+--max-broken-share PHI: broken-relationships cap. A farmer is kept iff its status-quo truck picks it
+up (any other truck breaks the relationship, even if its own truck is matched). --broken-weight says
+what the cap counts: tons (default; at least (1 - PHI) of the day's tons kept) or farmers (at least
+ceil((1 - PHI) |F|) farmers kept). The cap restricts only the collection plan, so the set cost
+becomes sum sigma_t + R_phi(y), the cheapest routing of y's trucks that meets it (OptimizerParams.
+max_broken_share, broken_weight). Reported routing costs and relationships use the routes behind
+R_phi(y); with the tons cap the reported route assignment maximizes tons kept (ties: farmers).
+Recorded in constants.max_broken_share / broken_weight and instance.broken_cap (min_kept, k_min);
+each run adds broken_cap_stats (cumulative fast-path / MIP counts). A folder solved with another PHI
+or weight is not resumed. Every run records vrp_gaps: the VRP / named-VRP MIPs solved during that
+scenario (counts, unproven, infeasible) and the largest achieved MIP gap among them.
 """
 
 from __future__ import annotations
@@ -81,11 +93,13 @@ from __future__ import annotations
 import argparse
 import gzip
 import json
+import math
 import pickle
 import sys
 import time
+from collections import Counter
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
 import yaml
@@ -135,6 +149,10 @@ ACTIVES = ("covered", "collecting")
 # used before December 2026 (results files without the key used it)
 NODE_SELECTION = "best_bound"
 NODE_SELECTIONS = ("best_bound", "violation")
+# --max-broken-share: the broken-relationships cap phi (module docstring); None = no cap
+BROKEN = None
+# --broken-weight: what the cap counts, tons (default) or farmers; recorded only with a cap
+BROKEN_WEIGHT = "tons"
 SPREAD_BASES = ("all", "covered", "collecting")
 
 EPS_BARS = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]
@@ -298,13 +316,14 @@ def options(strategy: str, seed: int) -> SolverOptions:
     )
 
 
-def welfare(result: Any, sigma: dict[str, float], routing: dict[int, float],
+def welfare(result: Any, sigma: dict[str, float], routing: Callable[[Any], float],
             truck_fixed_cost: float) -> dict[str, Any] | None:
     """Profit, welfare and transport cost of one solution, with the fixed/routing split.
 
     routing[k] (the VRP cost for k trucks) includes k * F, and each sigma_t also includes F. The
     split moves F out of the routing cost and into the fixed cost, so nothing is counted twice:
-    fixed_cost = sum of sigma_t over y, routing_cost = routing[k] - k * F (travel only), and
+    fixed_cost = sum of sigma_t over y, routing_cost = routing(y) - k * F (travel only; routing(y)
+    is C(k) without the broken-relationships cap and R_phi(y) with it), and
     fixed_cost + routing_cost = cost, the solver's sum of het_t + routing[k].
     """
     if result is None:
@@ -321,12 +340,15 @@ def welfare(result: Any, sigma: dict[str, float], routing: dict[int, float],
     if y is not None:
         fixed = sum(sigma[t] for t in y)
         out.update(n_trucks=len(y), fixed_cost=fixed,
-                   routing_cost=routing[len(y)] - len(y) * truck_fixed_cost)
+                   routing_cost=routing(y) - len(y) * truck_fixed_cost)
     return out
 
 
-def relationships(instance: Instance, matched: list[str] | None, routes) -> dict[str, Any]:
-    """Section 7 (f): status-quo relationships kept by y* and by the best route assignment."""
+def relationships(instance: Instance, matched: list[str] | None, routes,
+                  primary: str = "farmers") -> dict[str, Any]:
+    """Section 7 (f): status-quo relationships kept by y* and by the best route assignment.
+    primary = what the assignment maximizes first: farmers (ties: tons) or tons (ties: farmers;
+    used under the tons cap, so the reported assignment is one that meets it)."""
     q = {f.id: f.quantity for f in instance.farmers}
     home = {f.id: f.intermediary_id for f in instance.farmers}
     total_f, total_q = len(q), sum(q.values())
@@ -345,11 +367,15 @@ def relationships(instance: Instance, matched: list[str] | None, routes) -> dict
     kept_f = np.array([[sum(home[f.id] == t for f in r.farmers) for t in ids] for r in routes], float)
     kept_q = np.array([[sum(f.quantity for f in r.farmers if home[f.id] == t) for t in ids]
                        for r in routes], float)
-    # maximize farmers kept, ties broken by tons kept
-    rows, cols = linear_sum_assignment(-(kept_f + kept_q / (total_q + 1.0)))
+    # maximize farmers kept, ties broken by tons kept (or tons first, ties by farmers)
+    if primary == "tons":
+        rows, cols = linear_sum_assignment(-(kept_q + 1e-9 * kept_f))   # 1e-9 t per farmer: ties only
+    else:
+        rows, cols = linear_sum_assignment(-(kept_f + kept_q / (total_q + 1.0)))
     rows_q, cols_q = linear_sum_assignment(-kept_q)
     assigned = {f.id: ids[c] for r_idx, c in zip(rows, cols) for f in routes[r_idx].farmers}
     out["assignment"] = {
+        "primary": primary,
         "share_farmers_kept": kept_f[rows, cols].sum() / total_f,
         "share_tons_kept_same_assignment": kept_q[rows, cols].sum() / total_q,
         "share_tons_kept_max": kept_q[rows_q, cols_q].sum() / total_q,
@@ -357,6 +383,24 @@ def relationships(instance: Instance, matched: list[str] | None, routes) -> dict
         "tons_by_intermediary": {ids[c]: routes[r_idx].total_quantity for r_idx, c in zip(rows, cols)},
     }
     return out
+
+
+def broken_cap_info(instance: Instance, phi: float, weight: str = "tons") -> dict[str, Any]:
+    """The cap's targets on this day: min_kept (farmers: ceil((1 - phi) |F|); tons: (1 - phi) x the
+    day's tons), its share of the total, and k_min, the fewest trucks whose own farmers reach it
+    (kept <= sum over matched t of the weight of H_t)."""
+    w = Counter()
+    for f in instance.farmers:
+        w[f.intermediary_id] += 1.0 if weight == "farmers" else float(f.quantity)
+    own = sorted(w.values(), reverse=True)
+    total = sum(own)
+    min_kept = (math.ceil((1 - phi) * len(instance.farmers) - 1e-9) if weight == "farmers"
+                else (1 - phi) * total)
+    tol = 1e-6
+    k_min = next(k for k in range(len(own) + 1) if sum(own[:k]) >= min_kept - tol)
+    return {"max_broken_share": phi, "weight": weight, "min_kept": min_kept,
+            "min_kept_share": min_kept / total, "total": total, "k_min": k_min,
+            "n_collecting": len(own)}
 
 
 def run_scenario(optimizer: Optimizer, instance: Instance, n: dict[str, float],
@@ -371,9 +415,11 @@ def run_scenario(optimizer: Optimizer, instance: Instance, n: dict[str, float],
     in_market = {t.id for t in instance.intermediaries}
     eps = {t: e for t, e in eps_all.items() if t in in_market}
     total_q = sum(f.quantity for f in instance.farmers)
-    routing = optimizer.routing_cost_by_truck_count
+    def routing(y):  # the routing cost behind the set's cost (C(|y|), or R_phi(y) with the cap)
+        return optimizer.routes_for_set(y)[0]
     tfc = instance.truck_fixed_cost
 
+    vrp_log_start = len(optimizer.vrp_solver.solve_log)  # for this scenario's vrp_gaps
     t0 = time.perf_counter()
     bnb = optimizer.solve(options("paper_bnb", seed), epsilons=eps, forced_unmatch=forced_unmatch)
     bnb_time = time.perf_counter() - t0
@@ -388,7 +434,7 @@ def run_scenario(optimizer: Optimizer, instance: Instance, n: dict[str, float],
            "cost": bnb.efficient_cost}
     if efficient:
         eff["fixed_cost"] = sum(sigma[t] for t in efficient)
-        eff["routing_cost"] = routing[len(efficient)] - len(efficient) * tfc
+        eff["routing_cost"] = routing(efficient) - len(efficient) * tfc
 
     t0 = time.perf_counter()
     npm = optimizer.solve(options("npm_uncapped", seed), epsilons=eps, forced_unmatch=forced_unmatch)
@@ -403,10 +449,25 @@ def run_scenario(optimizer: Optimizer, instance: Instance, n: dict[str, float],
     y_star = None if reference is None else reference.selected_intermediaries
     routes = None
     if y_star is not None:
-        matching = getattr(optimizer, "routing_matching_by_truck_count", {}).get(len(y_star))
-        routes = None if matching is None else matching.routes
-    rel = relationships(instance, None if y_star is None else sorted(y_star), routes)
-    vrp_ok = all(v.get("proven_optimal") for v in bnb.vrp_solves)
+        routes = optimizer.routes_for_set(y_star)[1]
+    rel = relationships(instance, None if y_star is None else sorted(y_star), routes,
+                        primary="tons" if BROKEN is not None and BROKEN_WEIGHT == "tons" else "farmers")
+    # every VRP solve so far on this optimizer (setup, earlier scenarios, this one), as before the
+    # per-solve summary.vrp_solves
+    vrp_ok = all(v.get("proven_optimal") for v in optimizer.vrp_solver.solve_log)
+    # the VRP / named-VRP MIPs solved in this scenario (all methods; memo and cache hits solve
+    # nothing): the largest achieved MIP gap is the tolerance the scenario's routing costs carry
+    run_log = optimizer.vrp_solver.solve_log[vrp_log_start:]
+    solved = [v for v in run_log if not v.get("infeasible") and v.get("objective") is not None]
+    gaps = [v["achieved_mip_gap"] for v in solved if v.get("achieved_mip_gap") is not None]
+    vrp_gaps = {
+        "n_solves": len(run_log),
+        "n_named": sum(v.get("kind") == "named" for v in run_log),
+        "n_infeasible": sum(bool(v.get("infeasible")) for v in run_log),
+        "n_unproven": sum(not v.get("proven_optimal") for v in run_log),
+        "n_gap_positive": sum(g > 0 for g in gaps),
+        "max_achieved_gap": max(gaps, default=None),
+    }
 
     intermediaries = {
         t: {
@@ -428,6 +489,7 @@ def run_scenario(optimizer: Optimizer, instance: Instance, n: dict[str, float],
         # and left branches, plus the final stabilization), not the number of B&B nodes
         "status": bnb.termination, "nodes": bnb.total_oracle_calls, "time": bnb_time,
         "rel_gap": bnb.rel_gap, "vrp_mode": VRP_MODE, "vrp_all_proven_optimal": vrp_ok,
+        "vrp_gaps": vrp_gaps,
         "lp_fallbacks": [dict(r) for r in bnb.lp_fallbacks],
         "opt": primary, "max_intermediary_welfare": max_int, "max_farmer_welfare": max_farm,
         # over optimal solutions (Pi = Pi*): W_T max at the max-intermediary-welfare solution,
@@ -455,7 +517,7 @@ def run_scenario(optimizer: Optimizer, instance: Instance, n: dict[str, float],
                    else rel["assignment"]["farmer_to_intermediary"].get(f.id)}
             for f in instance.farmers},
         "fruit_value": fruit_value,
-    }
+    } | ({} if BROKEN is None else {"broken_cap_stats": dict(optimizer.capped_stats)})
 
 
 def add_npm_capped(src_dir: Path, name: str, instance: Instance, n: dict[str, float],
@@ -540,7 +602,8 @@ def add_npm_capped(src_dir: Path, name: str, instance: Instance, n: dict[str, fl
 # ---------------------------------------------------------------------------------------- main
 
 def main() -> None:
-    global INSTANCE_DIR, RESULTS_DIR, TREE_TERMINALS, MILL, RESTRICT, SPREAD_BASE, ACTIVE, NODE_SELECTION
+    global INSTANCE_DIR, RESULTS_DIR, TREE_TERMINALS, MILL, RESTRICT, SPREAD_BASE, ACTIVE, NODE_SELECTION, BROKEN, \
+        BROKEN_WEIGHT
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("index", nargs="?", type=int, help="instance index in sorted order")
     parser.add_argument("--describe", nargs="+", metavar="INSTANCE",
@@ -573,8 +636,17 @@ def main() -> None:
     parser.add_argument("--node-selection", choices=NODE_SELECTIONS, default=NODE_SELECTION,
                         help="paper_bnb node selection: best_bound (default, best-first) or violation "
                              "(the rule before December 2026)")
+    parser.add_argument("--max-broken-share", type=float, default=None, metavar="PHI",
+                        help="broken-relationships cap: at least (1 - PHI) of farmers are picked up by "
+                             "their status-quo truck (module docstring); default no cap")
+    parser.add_argument("--broken-weight", choices=("tons", "farmers"), default="tons",
+                        help="what the cap counts: tons (default) or farmers")
     args = parser.parse_args()
     NODE_SELECTION = args.node_selection
+    BROKEN = args.max_broken_share
+    BROKEN_WEIGHT = args.broken_weight
+    if BROKEN is not None and (not 0 <= BROKEN <= 1 or args.add_npm_capped):
+        raise SystemExit("--max-broken-share must be in [0, 1] (and not with --add-npm-capped)")
     RESTRICT = args.restrict
     ACTIVE = args.active
     # default base = the market: all, except under drop (the active trucks)
@@ -676,6 +748,14 @@ def main() -> None:
         if saved_nodes != NODE_SELECTION:
             raise SystemExit(f"{save_path} was solved with --node-selection {saved_nodes}, this run uses "
                              f"{NODE_SELECTION}: use another --results directory")
+        saved_broken = saved["constants"].get("max_broken_share")
+        if saved_broken != BROKEN:
+            raise SystemExit(f"{save_path} was solved with --max-broken-share {saved_broken}, this run "
+                             f"uses {BROKEN}: use another --results directory")
+        saved_weight = saved["constants"].get("broken_weight")
+        if BROKEN is not None and saved_weight != BROKEN_WEIGHT:
+            raise SystemExit(f"{save_path} was solved with --broken-weight {saved_weight}, this run "
+                             f"uses {BROKEN_WEIGHT}: use another --results directory")
         if saved_restrict != RESTRICT:
             raise SystemExit(f"{save_path} was solved with --restrict {saved_restrict}, this run uses "
                              f"{RESTRICT}: use another --results directory")
@@ -699,7 +779,8 @@ def main() -> None:
     optimizer = Optimizer(instance=instance, params=OptimizerParams(
         het_costs={t: s - instance.truck_fixed_cost for t, s in sigma.items() if t in in_market},  # het_t = sigma_t - F
         backend="gurobi", vrp_mode=VRP_MODE, vrp_time_limit_seconds=VRP_TIME_LIMIT_SECONDS,
-        vrp_mip_gap=VRP_MIP_GAP, threads=utils.get_solver_threads(), verbose=False))
+        vrp_mip_gap=VRP_MIP_GAP, threads=utils.get_solver_threads(), verbose=False,
+        max_broken_share=BROKEN, broken_weight=BROKEN_WEIGHT))
     setup_time = time.perf_counter() - t0
     # match_stability, drop: the fleet is at most one truck per covered intermediary; record whether the
     # cheapest fleet reached that bound (if not, the routing costs equal the full instance's)
@@ -727,6 +808,8 @@ def main() -> None:
             "restrict": RESTRICT, "spread_base": SPREAD_BASE, "active": ACTIVE if RESTRICT != "none" else None,
             "coverage": None if RESTRICT == "none" else str(COVERAGE_PATH),
             "node_selection": NODE_SELECTION,
+            "max_broken_share": BROKEN,
+            "broken_weight": None if BROKEN is None else BROKEN_WEIGHT,
         },
         instance={
             # v1.3: an observed day, no cycle; its date stands for the day and every source day
@@ -748,6 +831,7 @@ def main() -> None:
             "routing_cost_by_truck_count": {str(k): v for k, v in
                                             optimizer.routing_cost_by_truck_count.items()},
             "setup_time": setup_time, "vrp_solves": vrp_log,
+            "broken_cap": None if BROKEN is None else broken_cap_info(instance, BROKEN, BROKEN_WEIGHT),
         },
     )
     for run in done:

@@ -7,6 +7,7 @@ from pprint import pformat
 
 import gurobipy as gp
 import numpy as np
+from scipy.optimize import linear_sum_assignment
 
 from ..domain.hist_sets import configure_hist_sets, status_quo_quantities
 from ..domain.instance import Instance
@@ -159,6 +160,8 @@ class Optimizer:
 
         self.routing_cost_by_truck_count = self._initialize_routing_cost_by_truck_count()
 
+        # broken-relationships cap (OptimizerParams.max_broken_share; None = no cap)
+        self._init_broken_cap(params.max_broken_share, params.broken_weight)
 
         self.het_costs: Mapping[str, float] = params.het_costs
 
@@ -266,8 +269,9 @@ class Optimizer:
         )
         state = self.state
         summary = state.instance_summary
-        # shared with the solver, so VRPs solved lazily during this solve are included
-        summary.vrp_solves = self.vrp_solver.solve_log
+        # VRP solves made during this solve only (the solver's log is shared by every solve of this
+        # optimizer, and sets solved earlier are cached); sliced off when the solve ends
+        vrp_log_start = len(self.vrp_solver.solve_log)
         summary.lp_fallbacks = state.lp_fallbacks
 
         self.output.section(f"Strategy: {self.options.strategy}")
@@ -350,6 +354,7 @@ class Optimizer:
         summary.platform_solve_result = state.best_lb_result
         summary.total_time = time.time() - summary.start_time
         summary.total_oracle_calls = state.total_oracle_calls
+        summary.vrp_solves = [dict(v) for v in self.vrp_solver.solve_log[vrp_log_start:]]
 
         summary.abs_gap = abs_gap
         summary.rel_gap = rel_gap
@@ -919,8 +924,12 @@ class Optimizer:
         """
         dm = self._build_dual_model(branch)
         self._optimize_lp(dm.model, "Initial dual solve")
+        self._pricing_slack = 0.0
         n_added_cols = self._dual_column_generation(dm, branch) if dm.lamb is not None else 0
-        return BranchDualResult(objective_value=dm.model.ObjVal, n_added_columns=n_added_cols)
+        # with the cap, the last pricing MIP proves no set beats beta by more than
+        # _pricing_slack; raising beta by it makes the dual feasible, so the bound stays valid
+        return BranchDualResult(objective_value=dm.model.ObjVal + self._pricing_slack,
+                                n_added_columns=n_added_cols)
 
     def _build_dual_model(self, branch: Branch) -> "_DualModel":
         """
@@ -1156,6 +1165,9 @@ class Optimizer:
             best_intermediary_set = frozenset(best_intermediary_set)
 
             if best_obj <= dm.beta.X + self.tol.column:
+                # if capping broken relationships, add some slack since MIP is inexact
+                if self.max_broken_share is not None:
+                    self._pricing_slack = max(0.0, self._last_oracle_obj_bound - dm.beta.X)
                 return n_added_cols
 
             if best_intermediary_set in self.state.intermediary_set_to_cost:
@@ -1496,7 +1508,10 @@ class Optimizer:
             float | None: the set's cost, or None if no routing cost exists for
                 that many trucks (i.e. the oracle would reject the set).
         """
-        routing_cost = self._routing_cost(len(intermediary_set))
+        if self.max_broken_share is not None:
+            routing_cost = self._capped_routing_cost(frozenset(intermediary_set))
+        else:
+            routing_cost = self._routing_cost(len(intermediary_set))
         if routing_cost is None:
             return None
 
@@ -1545,6 +1560,17 @@ class Optimizer:
         if branch.count_flag:
             self.state.total_oracle_calls += 1
 
+        if self.max_broken_share is not None:
+            return self._capped_best_intermediary_set(intermediary_id_to_prize, branch)
+        return self._uncapped_best_intermediary_set(intermediary_id_to_prize, branch)
+
+    def _uncapped_best_intermediary_set(
+        self,
+        intermediary_id_to_prize: dict[str, float],
+        branch: Branch
+    ) -> tuple[frozenset[str], float, float] | None:
+        """The oracle without the cap: C(y) = sum of het costs + C(|y|), so for each truck
+        count the best set is the forced trucks plus the highest net prizes."""
         net_prizes = {
             intermediary_id: intermediary_id_to_prize[intermediary_id]
             - self.het_costs[intermediary_id]
@@ -1622,8 +1648,181 @@ class Optimizer:
 
         return best_set, max_obj, max_cost
 
+    # ------------------------------------------------------- broken-relationships cap
+
+    def _init_broken_cap(self, max_broken_share: float | None, broken_weight: str = "tons") -> None:
+        """
+        Set up the broken-relationships cap: farmers picked up by their status-quo truck h(f)
+        are kept, and the kept weight must reach min_kept. broken_weight "farmers": weight 1,
+        min_kept = ceil((1 - share) |F|); "tons": weight q_f, min_kept = (1 - share) sum q_f
+        (checked with a slack of GurobiVRPSolver.KEPT_TOL). The cap restricts only the
+        collection plan, so the set cost becomes C_phi(y) = sum of het costs + R_phi(y), with
+        R_phi(y) the cheapest routing (edges + F per truck, like C(k)) of y's trucks that
+        meets the cap. R_phi(y) depends on neither the het costs nor the ambiguity levels,
+        so it is cached for the Optimizer's lifetime (`_capped_routing`, with its named
+        routes; None if y cannot meet the cap).
+        """
+        self.max_broken_share = max_broken_share
+        self.broken_weight = broken_weight
+        self._pricing_slack = 0.0
+        if max_broken_share is None:
+            return
+        # store status quo intermediary of each farmer
+        self._home = {farmer.id: farmer.intermediary_id for farmer in self.instance.farmers}
+        # trucks that can keep a farmer: those with farmers of their own (in the market)
+        self._collecting = frozenset(self._home.values()) & frozenset(self.intermediary_ids)
+        if broken_weight == "farmers":
+            self._keep_weight = {farmer.id: 1.0 for farmer in self.instance.farmers}
+            self._min_kept = float(math.ceil((1 - max_broken_share) * self.n_farmers - 1e-9))
+        else:
+            self._keep_weight = {farmer.id: float(farmer.quantity) for farmer in self.instance.farmers}
+            self._min_kept = (1 - max_broken_share) * sum(self._keep_weight.values())
+        self._capped_routing: dict[frozenset[str], tuple[float, dict[str, Route]] | None] = {}
+        self._last_oracle_obj_bound = -math.inf
+        # oracle answers by (branch, prizes, het costs): NPM and branch initialization ask the
+        # same zero-prize questions in every scenario
+        self._capped_oracle_memo: dict[tuple, tuple] = {}
+        self.capped_stats = {"fast_path": 0, "oracle_mip": 0, "fixed_set_mip": 0, "memo_hits": 0}
+
+    def _best_naming(
+        self, intermediary_set: frozenset[str], routes: list[Route]
+    ) -> tuple[float, dict[str, Route]]:
+        """Most weight kept (farmers or tons, as the cap counts) over the assignments of
+        `routes` to the set's trucks (routing cost does not depend on which truck drives
+        which route)."""
+        ids = sorted(intermediary_set)
+        kept = np.array(
+            [[sum(self._keep_weight[f.id] for f in route.farmers if self._home[f.id] == t)
+              for t in ids] for route in routes], dtype=float
+        )
+        rows, cols = linear_sum_assignment(-kept)
+        return float(kept[rows, cols].sum()), {ids[c]: routes[r] for r, c in zip(rows, cols)}
+
+    def _cheapest_routes_meet_cap(self, intermediary_set: frozenset[str]) -> bool:
+        """Fast path: if the cheapest routes for |y| trucks, best named, meet the cap, then
+        R_phi(y) = C(|y|) (R_phi >= C always). Caches R_phi(y) when they do."""
+        if intermediary_set in self._capped_routing:
+            entry = self._capped_routing[intermediary_set]
+            return entry is not None and entry[0] == self.routing_cost_by_truck_count.get(
+                len(intermediary_set))
+        n_trucks = len(intermediary_set)
+        if self._routing_cost(n_trucks) is None:
+            return False
+        matching = self.routing_matching_by_truck_count.get(n_trucks)
+        if matching is None:
+            return False
+        n_kept, named = self._best_naming(intermediary_set, matching.routes)
+        if n_kept < self._min_kept - GurobiVRPSolver.KEPT_TOL:
+            return False
+        self._capped_routing[intermediary_set] = (self.routing_cost_by_truck_count[n_trucks], named)
+        self.capped_stats["fast_path"] += 1
+        return True
+
+    def _capped_routing_cost(self, intermediary_set: frozenset[str]) -> float | None:
+        """R_phi(y) for a given set (cached): the fast path, else the named VRP with the set
+        fixed. None if y cannot meet the cap or has no feasible routing."""
+        if intermediary_set in self._capped_routing:
+            entry = self._capped_routing[intermediary_set]
+            return None if entry is None else entry[0]
+        if not intermediary_set or len(intermediary_set) > self.max_fleet_size:
+            return None
+        if self._cheapest_routes_meet_cap(intermediary_set):
+            return self._capped_routing[intermediary_set][0]
+        self.capped_stats["fixed_set_mip"] += 1
+        # setting truck costs to zero returns exactly the routing costs
+        result = self.vrp_solver.solve_named(
+            named_costs={t: 0.0 for t in intermediary_set}, pool_costs=[],
+            forced=set(intermediary_set), home=self._home, min_kept=self._min_kept, weights=self._keep_weight,
+            threads=self.params.threads, time_limit_seconds=self.params.vrp_time_limit_seconds,
+            mip_gap=self.params.vrp_mip_gap,
+        )
+        self._capped_routing[intermediary_set] = (
+            None if result is None else (result["routing_cost"], result["routes"]))
+        return None if result is None else result["routing_cost"]
+
+    def _capped_best_intermediary_set(
+        self,
+        intermediary_id_to_prize: dict[str, float],
+        branch: Branch
+    ) -> tuple[frozenset[str], float, float] | None:
+        """
+        The oracle with the cap: max over y of sum (prize_t - het_t) - R_phi(y).
+
+        Fast path: the uncapped oracle's set, if its cheapest routes meet the cap, is optimal
+        (C_phi >= C everywhere). Otherwise the named VRP chooses y and its routes together
+        (collecting trucks named, the rest an anonymous pool by net cost). A set already
+        costed keeps its cached cost, so the catalogue and the oracle always agree.
+        Sets `_last_oracle_obj_bound`, a proven upper bound on the oracle's objective.
+        """
+        key = (branch.forced_match, branch.forced_unmatch,
+               tuple(sorted(intermediary_id_to_prize.items())), tuple(sorted(self.het_costs.items())))
+        if key in self._capped_oracle_memo:
+            self.capped_stats["memo_hits"] += 1
+            result, self._last_oracle_obj_bound = self._capped_oracle_memo[key]
+            return result
+        result = self._capped_oracle_solve(intermediary_id_to_prize, branch)
+        self._capped_oracle_memo[key] = (result, self._last_oracle_obj_bound)
+        return result
+
+    def _capped_oracle_solve(
+        self,
+        intermediary_id_to_prize: dict[str, float],
+        branch: Branch
+    ) -> tuple[frozenset[str], float, float] | None:
+        """`_capped_best_intermediary_set` without the memo."""
+        base = self._uncapped_best_intermediary_set(intermediary_id_to_prize, branch)
+        
+        # shortcut: if uncapped VRP already below the cap then just use it
+        if base is not None and self._cheapest_routes_meet_cap(base[0]):
+            self._last_oracle_obj_bound = base[1]
+            return base
+
+        # otherwise call the oracle on the named set
+        self.capped_stats["oracle_mip"] += 1
+        free = set(self.intermediary_ids) - branch.forced_match - branch.forced_unmatch
+        net_cost = {
+            t: self.het_costs[t] - intermediary_id_to_prize[t] for t in self.intermediary_ids
+        }
+        # named intermediaries are (a) forced or (b) free and collecting
+        named = (free & self._collecting) | set(branch.forced_match)
+        # pooled intermediaries are everyone else
+        pool = sorted(((t, net_cost[t]) for t in free - self._collecting),
+                      key=lambda pair: (pair[1], pair[0]))
+        result = self.vrp_solver.solve_named(
+            named_costs={t: net_cost[t] for t in sorted(named)}, pool_costs=pool,
+            forced=set(branch.forced_match), home=self._home, min_kept=self._min_kept, weights=self._keep_weight,
+            threads=self.params.threads, time_limit_seconds=self.params.vrp_time_limit_seconds,
+            mip_gap=self.params.vrp_mip_gap,
+        )
+        if result is None:
+            return None
+        best_set = result["trucks"]
+        if self._capped_routing.get(best_set) is None:
+            self._capped_routing[best_set] = (result["routing_cost"], result["routes"])
+        
+        # reconstruct matched set cost
+        routing_cost = self._capped_routing[best_set][0]
+        cost = routing_cost + sum(self.het_costs[t] for t in best_set)
+        obj = sum(intermediary_id_to_prize[t] for t in best_set) - cost
+        self._last_oracle_obj_bound = max(obj, -result["bound"])
+        return best_set, obj, cost
+
+    def routes_for_set(self, intermediary_set) -> tuple[float | None, list[Route] | None]:
+        """Routing cost (edges + F per truck) and routes behind a matched set's cost: C(|y|)
+        and its VRP routes without the cap, R_phi(y) and its named routes with it."""
+        intermediary_set = frozenset(intermediary_set)
+        if self.max_broken_share is None:
+            matching = self.routing_matching_by_truck_count.get(len(intermediary_set))
+            return (self.routing_cost_by_truck_count.get(len(intermediary_set)),
+                    None if matching is None else matching.routes)
+        cost = self._capped_routing_cost(intermediary_set)
+        if cost is None:
+            return None, None
+        named = self._capped_routing[intermediary_set][1]
+        return cost, [named[t] for t in sorted(named)]
+
     def _is_valid_intermediary_set(
-        self, 
+        self,
         branch: Branch, 
         intermediary_set: frozenset[str]
     ) -> bool:
@@ -1969,6 +2168,13 @@ class Optimizer:
         Returns:
             dict[frozenset[str], float]: a dict that records the cost associated with each matching.
         """
+        if self.max_broken_share is not None:  # the cheapest set that meets the cap
+            zero_prizes = {intermediary_id: 0.0 for intermediary_id in self.intermediary_ids}
+            result = self._capped_best_intermediary_set(zero_prizes, Branch(set(), set()))
+            if result is None:
+                raise RuntimeError("No intermediary set meets the broken-relationships cap.")
+            return {result[0]: result[2]}
+
         # sort intermediaries by heterogeneous costs.
         ordered_intermediaries = sorted(
             self.instance.intermediaries, 

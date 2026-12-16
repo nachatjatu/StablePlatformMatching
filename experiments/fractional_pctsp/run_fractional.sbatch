@@ -32,7 +32,7 @@
 #   python experiments/fractional_pctsp/check_fractional.py results/case_study_v2_mill_alt_frac results/case_study_v2_mill_alt
 
 # Same environment as run_case_study.sbatch
-# Gurobi licence from Sherlock's token server; the module version matches the venv's gurobipy (requirements.txt).
+# Gurobi licence from the cluster's token server; the module version matches the venv's gurobipy (requirements.txt).
 ml gurobi/13.0.1
 ml python/3.12
 ml py-numpy/2.2.6

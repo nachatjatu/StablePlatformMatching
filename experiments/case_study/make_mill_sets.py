@@ -131,7 +131,7 @@ def main():
     probe["mills"] = mills
     tmp.write_text(yaml.safe_dump(probe, sort_keys=False))
     travel = {}
-    default_loc = list(Instance.MILL_LOC)
+    default_loc = Instance.MILL_LOC
     try:
         for m in mills:
             Instance.MILL_LOC = list(m["location"])

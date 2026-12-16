@@ -50,6 +50,12 @@ class OptimizerParams:
     # float, "best_bound": float} (a record of GurobiVRPSolver.solve_log); the routes are rebuilt
     # from their farmer ids and must reproduce the saved costs (Optimizer raises otherwise)
     precomputed_routing: Mapping | None = None
+    # broken-relationships cap: at most this share of farmers may be picked up by a truck other
+    # than their status-quo one (kept >= (1 - share) |F|); None = no cap (the paper's model)
+    max_broken_share: float | None = None
+    # what the cap counts: "tons" (kept tons >= (1 - share) x the day's tons) or "farmers"
+    # (kept farmers >= ceil((1 - share) |F|)); ignored without a cap
+    broken_weight: str = "tons"
 
     def __post_init__(self) -> None:
         if self.precomputed_routing is not None:
@@ -105,6 +111,16 @@ class OptimizerParams:
 
         if self.vrp_mip_gap < 0:
             raise ValueError("vrp_mip_gap must be non-negative")
+
+        if self.max_broken_share is not None and (
+            not isinstance(self.max_broken_share, Real) or isinstance(self.max_broken_share, bool)
+            or not 0 <= self.max_broken_share <= 1
+        ):
+            raise ValueError("max_broken_share must be None or a number in [0, 1]")
+        if self.broken_weight not in ("tons", "farmers"):
+            raise ValueError("broken_weight must be 'tons' or 'farmers'")
+        if self.max_broken_share is not None and self.vrp_mode != "exact":
+            raise ValueError("max_broken_share needs vrp_mode='exact' (the cap is checked on routes)")
 
         # validate heterogenous costs
         intermediary_ids = {intermediary.id for intermediary in instance.intermediaries}

@@ -30,8 +30,17 @@ FALLBACK_ALPHA = 0.3
 
 DEFAULT_MILL = {
     "mill_id": "MILL",
-    "location": None,  # redacted: the mill location is kept outside the repository
+    "location": None,  # read from data/default_mill.json (local, git-ignored): mill locations are never committed
 }
+DEFAULT_MILL_FILE = Path(__file__).resolve().parents[3] / "data" / "default_mill.json"
+
+
+def default_mill_location() -> list[float]:
+    if DEFAULT_MILL["location"] is None:
+        if not DEFAULT_MILL_FILE.exists():
+            raise FileNotFoundError(f"{DEFAULT_MILL_FILE}: the default mill's location is kept outside the repository")
+        DEFAULT_MILL["location"] = list(json.loads(DEFAULT_MILL_FILE.read_text())["location"])
+    return DEFAULT_MILL["location"]
 
 DEFAULT_KDE_BANDWIDTH_FACTOR = 0.2
 KDE_DIST_BUFFER = 10000
@@ -646,7 +655,7 @@ class InstanceGenerator:
             )
 
         # get default mill
-        mill = Mill(id=DEFAULT_MILL["mill_id"], location=DEFAULT_MILL["location"])
+        mill = Mill(id=DEFAULT_MILL["mill_id"], location=default_mill_location())
 
         # construct instance, attach graph, and return
         instance = Instance(

@@ -1,6 +1,6 @@
 """
 Regression test: re-solve a sample of the main case-study scenarios and compare with the saved
-results in results/case_study_v13 (the v1.3 main run on Sherlock, 18.2 min/t instances).
+results in results/bestfirst/case_study_v2 (the v2 main run, mill_7, best-first node selection).
 
 The scenarios are set up exactly as experiments/case_study/run_case_study.py does (its own
 functions are imported: ambiguity levels, cost spreads, het costs, solver options), on three
@@ -35,8 +35,8 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RUNNER_DIR = REPO_ROOT / "experiments" / "case_study"
-INSTANCE_DIR = REPO_ROOT / "data" / "case_study_instances_v13"
-RESULTS_DIR = REPO_ROOT / "results" / "case_study_v13"
+INSTANCE_DIR = REPO_ROOT / "data" / "case_study_instances_v2"
+RESULTS_DIR = REPO_ROOT / "results" / "bestfirst" / "case_study_v2"
 GRAPH_PATH = REPO_ROOT / "data" / "graph_0-14960_00_new.pickle"
 
 INSTANCES = ["2021-01-01", "2020-06-26", "2020-10-09"]  # 0 / 4 / 7 of the 16 sampled scenarios inefficient
@@ -49,7 +49,7 @@ WELFARE_TOL = 1e-5  # share of V, for the welfare extremes
 pytestmark = [
     pytest.mark.slow,
     pytest.mark.skipif(not (INSTANCE_DIR.is_dir() and RESULTS_DIR.is_dir() and GRAPH_PATH.is_file()),
-                       reason="needs data/case_study_instances_v13, results/case_study_v13 "
+                       reason="needs data/case_study_instances_v2, results/bestfirst/case_study_v2 "
                               "and the road graph"),
 ]
 

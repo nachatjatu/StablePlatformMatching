@@ -74,7 +74,7 @@ def solve(opt: FractionalOptimizer, mode: str, eps: dict[str, float], seed: int)
         else sorted(pr.selected_intermediaries),
         # stability cuts added from routes with some share < 1 (fractional mode only)
         "partial_cuts": opt.n_partial_cuts if mode != "stock" else 0,
-        "vrp_all_proven_optimal": all(v.get("proven_optimal") for v in res.vrp_solves),
+        "vrp_all_proven_optimal": all(v.get("proven_optimal") for v in opt.vrp_solver.solve_log),
         # the final stabilization's two tie-breaks at the optimal set, as in run_case_study.py:
         # max intermediary welfare (its W_F is WF_min, the main run's reference solution) and
         # max farmer welfare (its W_F is WF_max)

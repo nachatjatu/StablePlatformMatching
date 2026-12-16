@@ -227,7 +227,8 @@ class InstanceSummary:
     # candidate is the returned solution; k = 0 is the efficient-matching candidate
     npm_k: int | None = None
 
-    # diagnostics of every VRP solve behind this optimizer's routing costs
+    # diagnostics of the VRP solves made during this solve (earlier solves of the same optimizer,
+    # e.g. at setup or in previous scenarios, are in Optimizer.vrp_solver.solve_log)
     vrp_solves: list = field(default_factory=list)
     # LP solves that needed a fallback method after the default solve returned no solution
     lp_fallbacks: list = field(default_factory=list)
@@ -255,6 +256,10 @@ class InstanceSummary:
                 "vrp_mip_gap": self.params.vrp_mip_gap,
                 "threads": self.params.threads,
                 "lp_method": self.params.lp_method,
+                "max_broken_share": self.params.max_broken_share,
+                "broken_weight": (
+                    None if self.params.max_broken_share is None else self.params.broken_weight
+                ),
             },
             "strategy": self.strategy,
             "platform_solve_result": (
