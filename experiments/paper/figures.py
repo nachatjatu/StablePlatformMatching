@@ -29,8 +29,8 @@ from .data import KEY, TAU, Run
 
 DEEP = sns.color_palette("deep")
 EPS_LABEL = r"Mean ambiguity level $\bar\epsilon$ (tons)"
-DEV_LABEL = r"Dev. potential spread $\kappa_{\mathrm{dev}}$"
-COST_LABEL = r"Cost spread $\kappa_{\mathrm{cost}}$"
+DEV_LABEL = r"Spread in deviation potential $\kappa_{\mathrm{dev}}$"
+COST_LABEL = r"Spread in fixed cost $\kappa_\text{cost}$"
 PCT = PercentFormatter(xmax=1.0, decimals=0)
 FRAME = {"axes.spines.top": True, "axes.spines.right": True}   # heatmaps keep their frame
 TITLE = 9   # panel-title font size (same as axis labels)
@@ -277,11 +277,15 @@ def _layout1_axes(ax, n):
     ax.set_yticks(range(n), [str(v) if v in (1, 5, 10, n) else "" for v in range(1, n + 1)])
 
 
-def _layout2_axes(ax):
+def _layout2_axes(ax, extend: float = 0.0):
+    """Ticks and the K line (rho_t = K = 9 t, between the 5-9 and 9-12 bins); extend = how far (axes fraction) the
+    line runs past each side of the panel."""
     ax.set_xticks(range(len(SHIFT_LABELS)), SHIFT_LABELS)
     ax.set_yticks(range(len(RHO_BIN_LABELS)), RHO_BIN_LABELS)
-    ax.axhline(1.5, color=DEEP[3], lw=1.2, ls="--")   # rho_t = K = 9 t, between the 5-9 and 9-12 bins
-    ax.text(len(SHIFT_LABELS) - 0.45, 1.5, r"$K$", color=DEEP[3], fontsize=8, ha="left", va="center")
+    ax.plot([-extend, 1 + extend], [1.5, 1.5], transform=ax.get_yaxis_transform(), color=DEEP[3], lw=1.2,
+            ls="--", clip_on=False)
+    ax.text(1 + extend + 0.01, 1.5, r"$K$", transform=ax.get_yaxis_transform(), color=DEEP[3], fontsize=8,
+            ha="left", va="center")
 
 
 def fig2_matching(run: Run, annot=(4.0, 6.5)):
@@ -312,60 +316,79 @@ def fig2_matching(run: Run, annot=(4.0, 6.5)):
 
 
 # The paper's Figure 2 (no y_eff in the text, so the layout-2 axes are in words)
-LAYOUT2_X = "Fixed-cost rank relative to\nminimum-cost matching"
+LAYOUT2_X = "Fixed cost rank relative to efficient matching"
 LAYOUT2_Y = r"Deviation potential $\rho_t$ (tons)"
-EPS_LABEL_2 = "Mean ambiguity level\n" + r"$\bar\epsilon$ (tons)"   # two-line x labels, as LAYOUT2_X
-COST_LABEL_2 = "Cost spread\n" + r"$\kappa_{\mathrm{cost}}$"
+EPS_LABEL_2 = "Mean ambiguity level\n" + r"$\bar\epsilon$ (tons)"
+DEV_LABEL_2 = "Spread in deviation\n" + r"potential $\kappa_{\mathrm{dev}}$"
+# layout-2 ticks with signs on the positive side (+1 ... >=+5)
+SHIFT_LABELS_SIGNED = [lab if lab.startswith(("≤", "−", "0")) else ("≥+" + lab[1:] if lab.startswith("≥") else "+" + lab)
+                       for lab in SHIFT_LABELS]
+EFF_EDGE = SHIFT_LABELS.index("0") + 0.5   # between ranks 0 and +1: x <= 0 is the efficient matching
 
 
-def fig2_paper(run: Run, stacked: bool = False, annot=5.5):
-    """One row: the two 'fraction inefficient' heatmaps and, on the right, layout 2 (share matched in y*) on all
-    instances (stacked=False, version a) or on all instances above inefficient instances (stacked=True, version b).
-    Two colour scales: one for the fraction-inefficient pair, one for the layout-2 panel(s). All panels and both
-    colour bars share one top and one bottom edge (a single grid, placed by hand, not constrained layout)."""
+def _efficient_boundary(ax, label: bool, extend: float = 0.06):
+    """Dashed vertical line between ranks 0 and +1 (the K line's style), running `extend` (axes fraction) past
+    the panel's bottom and, with label=True, up between the two sides' names, written next to it above the
+    columns."""
+    tr = ax.get_xaxis_transform()
+    ax.plot([EFF_EDGE, EFF_EDGE], [-extend, 1 + (2.0 if label else 1) * extend], transform=tr, color=DEEP[3],
+            lw=1.2, ls="--", clip_on=False)
+    if label:
+        ax.text(EFF_EDGE - 0.15, 1.015, "in the efficient matching", transform=tr, ha="right", va="bottom",
+                fontsize=8)
+        ax.text(EFF_EDGE + 0.15, 1.015, "outside", transform=tr, ha="left", va="bottom", fontsize=8)
+
+
+def fig2_paper(run: Run, stacked: bool = False, annot=7.0):
+    """One row: the two heatmaps of the share of instances with an inefficient optimal matching (left: by eps_bar,
+    centre: by kappa_cost, both by kappa_dev) and, on the right, layout 2 (share of intermediaries matched in y*)
+    on all instances (stacked=False, version a) or on all instances above inefficient instances (stacked=True,
+    version b). No colour bars: every cell prints its value (two colour scales, one per group). The centre panel
+    is half as wide as the left one; panels are placed by hand on one grid (not constrained layout)."""
     left = _ineff_tables(run)
     samples = [("All Instances", False)] + ([("Inefficient Instances", True)] if stacked else [])
     tabs = {lab: match_tables(run, ineff) for lab, ineff in samples}
     right = {lab: s2.where(n2 >= MIN_OBS) for lab, (_, _, s2, n2) in tabs.items()}
     nr = len(samples)
     with plt.rc_context(FRAME):
-        fig = plt.figure(figsize=(7.0, 2.9 if stacked else 2.4))
-        # one outer row: [fraction-inefficient group | gap for the right panel's y labels | who-is-matched group]
-        bottom = 0.21 if stacked else 0.27
-        outer = fig.add_gridspec(1, 3, width_ratios=[2.2, 0.78, 1.75], wspace=0.0,
-                                 left=0.085, right=0.915, bottom=bottom, top=0.88)
-        gl = outer[0, 0].subgridspec(1, 3, width_ratios=[1.3, 0.8, 0.07], wspace=0.22)
-        gr = outer[0, 2].subgridspec(nr, 3, width_ratios=[1.55, 0.10, 0.07], wspace=0.05, hspace=0.25)
+        fig = plt.figure(figsize=(7.0, 3.2 if stacked else 2.6))
+        top, bottom = (0.78, 0.19) if stacked else (0.83, 0.25)
+        # [inefficiency group | gap (right panel's y label and ticks) | who-is-matched panel]
+        outer = fig.add_gridspec(1, 3, width_ratios=[1.62, 0.36, 1.12], wspace=0.0,
+                                 left=0.105, right=0.97, bottom=bottom, top=top)
+        gl = outer[0, 0].subgridspec(1, 2, width_ratios=[1.0, 0.5], wspace=0.06)
+        gr = outer[0, 2].subgridspec(nr, 1, hspace=0.35)
         axes = [fig.add_subplot(gl[0, 0])]
         axes.append(fig.add_subplot(gl[0, 1], sharey=axes[0]))
         vmax = max(t.values.max() for t in left)
-        for ax, t, xl in zip(axes, left, [EPS_LABEL_2, COST_LABEL_2]):
-            im = _ineff_heat(ax, t, vmax, annot=annot)
+        for ax, t, xl in zip(axes, left, [EPS_LABEL_2, COST_LABEL]):
+            _ineff_heat(ax, t, vmax, annot=annot)
             ax.set_xlabel(xl)
         axes[1].tick_params(axis="y", labelleft=False)
-        axes[0].set_ylabel(DEV_LABEL)
-        _colorbar(fig, im, None, cax=fig.add_subplot(gl[0, 2]))
+        axes[0].set_ylabel(DEV_LABEL_2)
         axr = [fig.add_subplot(gr[k, 0]) for k in range(nr)]
         vmax = max(np.nanmax(m.values) for m in right.values())
-        for ax, (lab, _) in zip(axr, samples):
-            im = _heat(ax, right[lab].values, vmax, annot - 0.5, origin="lower")
-            _layout2_axes(ax)
-            ax.tick_params(axis="x", labelsize=7)
-            if stacked:
-                ax.set_title(lab, fontsize=8)
+        for k, (ax, (lab, _)) in enumerate(zip(axr, samples)):
+            _heat(ax, right[lab].values, vmax, annot, origin="lower")
+            _layout2_axes(ax, extend=0.03)
+            ax.set_xticks(range(len(SHIFT_LABELS_SIGNED)), SHIFT_LABELS_SIGNED)
+            _efficient_boundary(ax, label=k == 0)
+            if stacked:   # sample name centred above the panel (above the column labels on the first)
+                ax.text(0.5, 1.20 if k == 0 else 1.04, lab, transform=ax.transAxes, ha="center", va="bottom",
+                        fontsize=8, style="italic")
         for ax in axr[:-1]:
             ax.tick_params(axis="x", length=0, labelbottom=False)
         axr[-1].set_xlabel(LAYOUT2_X)
         if stacked:
-            fig.text(axr[0].get_position().x0 - 0.062, 0.5 * (bottom + 0.88), LAYOUT2_Y, rotation=90,
+            fig.text(axr[0].get_position().x0 - 0.075, 0.5 * (bottom + top), LAYOUT2_Y, rotation=90,
                      ha="center", va="center", fontsize=9)
         else:
             axr[0].set_ylabel(LAYOUT2_Y)
-        _colorbar(fig, im, None, "Share matched", cax=fig.add_subplot(gr[:, 2]))
-        # group titles centred over each group's panels, at a common height
-        for group, title in [(axes, "Fraction Inefficient"), (axr, "Who Is Matched")]:
+        # group titles centred over each group's panels, at a common height above the column labels
+        for group, title in [(axes, "Instances with an Inefficient Optimal Matching (%)"),
+                             (axr, "Intermediaries Who Are Matched (%)")]:
             x0, x1 = group[0].get_position().x0, group[-1].get_position().x1
-            fig.text(0.5 * (x0 + x1), 0.88 + (0.075 if stacked else 0.04), title, ha="center", va="bottom",
+            fig.text(0.5 * (x0 + x1), top + (0.11 if stacked else 0.075), title, ha="center", va="bottom",
                      fontsize=TITLE)
     numbers = {"share_inefficient_kcost1": left[0], "share_inefficient_eps3": left[1]}
     numbers |= {f"{lab}: layout 2 {part}": t for lab, (_, _, s2, n2) in tabs.items()

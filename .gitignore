@@ -15,8 +15,8 @@ exp_4_heuristic/
 # run logs stay on the machine that ran them (exp_14 logs are tracked)
 logs/*
 !logs/exp_14/
-# raw GPS routes with real intermediary names: never commit
-ValentijnRoutes/
+# raw GPS route exports (real intermediary names): never commit
+*Routes/
 # macOS folder metadata
 .DS_Store
 
@@ -26,3 +26,6 @@ ValentijnRoutes/
 # local-only notebooks: superseded notebooks and HTML exports (shared via the results packages)
 notebooks/archive/
 notebooks/html/
+
+# figure PNGs: the PDFs are tracked, and the notebooks embed the images
+figures/**/*.png

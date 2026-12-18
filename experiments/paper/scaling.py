@@ -13,7 +13,11 @@ Sources (all under results/):
 - case_study_scaling_v5_methods: one-method reruns of npm_capped and lagrangian_bnp for every pair v5
   never ran or ran past 8 h (v5 checked the limit only between rounds).
 - bestfirst/case_study_scaling_v5_methods: both B&B variants on all 100 days with best-first node
-  selection, as in §4.1. All B&B results come from these runs.
+  selection, as in §4.1.
+- pinned/case_study_scaling_v5_methods (December 2026): every timed method (npm_capped, the three B&B
+  variants incl. paper_bnb_random_v2, lagrangian_bnp) on all 100 days, every task on one processor type
+  (AMD EPYC 7502, 4 threads). Where a pinned run exists it is the run that counts; the earlier runs, on
+  mixed hardware, are a fallback only for pairs the pinned run lacks (`Scaling.status.source` says which).
 
 Every number quoted in §5.4 is a `Number` in `NUMBERS` (fn takes a `Scaling`); paper.ipynb exports them to
 numbers.tex with the case-study numbers.
@@ -40,6 +44,9 @@ from .stats import Number
 V5 = RES / "case_study_scaling_v5"
 RERUNS = RES / "case_study_scaling_v5_methods"
 BESTFIRST = RES / "bestfirst" / "case_study_scaling_v5_methods"
+PINNED = RES / "pinned" / "case_study_scaling_v5_methods"
+# which run counts when a pair has several: the pinned run, else a rerun, else v5
+SOURCE_PRIORITY = {"v5": 0, "rerun": 1, "pinned": 2}
 INSTANCES = REPO / "data" / "scaling_instances_v2"
 CASE_MAIN = RES / "bestfirst" / "case_study_v2_mill_main"
 
@@ -48,16 +55,19 @@ LIMIT = 8 * 3600           # seconds per method
 N_DAYS = 100
 K_TONS, EPS_BAR = 9.0, 3.0
 BNB = ["paper_bnb", "paper_bnb_random"]
-RUN_METHODS = ["npm_capped", "paper_bnb", "paper_bnb_random", "lagrangian_bnp"]
+V2 = "paper_bnb_random_v2"      # largest raw-LP violation, random ties, no min-W^T re-optimization
+ROOTS = BNB + [V2]              # B&B runs whose root is the minimum-cost heuristic
+RUN_METHODS = ["npm_capped", "paper_bnb", "paper_bnb_random", V2, "lagrangian_bnp"]
 METHODS = ["efficient"] + RUN_METHODS
 FIG_METHODS = ["efficient", "npm_capped", "paper_bnb", "lagrangian_bnp"]   # random branching: section 7 only
-EXACT = ["paper_bnb", "paper_bnb_random", "lagrangian_bnp"]
+EXACT = ["paper_bnb", "paper_bnb_random", V2, "lagrangian_bnp"]
 LABELS = {"efficient": "Minimum-cost", "npm_capped": "Network-prioritized", "paper_bnb": "Exact (§4.1)",
-          "paper_bnb_random": "Exact (§4.1), random branching", "lagrangian_bnp": "Branch-and-price"}
+          "paper_bnb_random": "Exact (§4.1), random branching",
+          V2: "Exact (§4.1), raw-LP violation", "lagrangian_bnp": "Branch-and-price"}
 # the case-study colours for the two heuristics (figures.GAP_BOXES)
 COLORS = {"efficient": DEEP[0], "npm_capped": DEEP[2], "paper_bnb": DEEP[1], "lagrangian_bnp": DEEP[3],
-          "paper_bnb_random": DEEP[4]}
-MARKERS = {"efficient": "v", "npm_capped": "o", "paper_bnb": "s", "paper_bnb_random": "D", "lagrangian_bnp": "X"}
+          "paper_bnb_random": DEEP[4], V2: DEEP[5]}
+MARKERS = {"efficient": "v", "npm_capped": "o", "paper_bnb": "s", "paper_bnb_random": "D", V2: "P", "lagrangian_bnp": "X"}
 PAIRS = [("lagrangian_bnp", "paper_bnb"), ("paper_bnb", "npm_capped"), ("paper_bnb", "efficient"),
          ("npm_capped", "efficient"), ("lagrangian_bnp", "npm_capped"), ("paper_bnb_random", "paper_bnb")]
 
@@ -92,7 +102,7 @@ def _row(job, inst, run, source, cpu_model=None):
 class Scaling:
     """All scaling runs and the tables derived from them.
 
-    status: one row per (day, method), the run that counts (a rerun if there is one, else a v5 run
+    status: one row per (day, method), the run that counts (pinned if there is one, else a rerun, else a v5 run
     within 8 h), with state "solved" (proven optimal / heuristic finished) or "time limit".
     """
 
@@ -123,6 +133,11 @@ class Scaling:
                 if one is not None and one["runs"]:
                     assert one["experiment_metadata"]["constants"]["node_selection"] == "best_bound"
                     rows.append(_row(job, one["instance"], one["runs"][-1], "rerun", _cpu(one)))
+            for m in RUN_METHODS:
+                one = _load(PINNED / f"job_{job}" / f"job_{job}_{m}.json.gz")
+                if one is not None and one["runs"]:
+                    assert one["experiment_metadata"]["constants"]["node_selection"] == "best_bound"
+                    rows.append(_row(job, one["instance"], one["runs"][-1], "pinned", _cpu(one)))
 
         runs = pd.DataFrame(rows)
         for col in ["profit", "abs_gap", "eff_wall", "eff_profit", "ub", "oracle_calls", "lp_time", "tsp_time"]:
@@ -133,18 +148,21 @@ class Scaling:
         self.days = pd.DataFrame(days)
         self.vrps = pd.DataFrame(vrps)
         # valid: within 8 h, or a rerun (limit enforced) that stopped at it, shortly after 8 h
-        runs["valid"] = (runs.wall <= LIMIT) | (runs.source.eq("rerun") & runs.termination.eq("time_limit"))
+        runs["valid"] = (runs.wall <= LIMIT) | (runs.source.isin(["rerun", "pinned"])
+                                                & runs.termination.eq("time_limit"))
         # minimum-cost heuristic = the B&B root (identical in both variants); it counts if the root
         # finished within 8 h, even when the rest of that B&B run overshot
-        roots = runs[runs.method.isin(BNB) & runs.eff_profit.notna() & (runs.eff_wall <= LIMIT)]
+        roots = runs[runs.method.isin(ROOTS) & runs.eff_profit.notna() & (runs.eff_wall <= LIMIT)]
         self.root_spread = roots.groupby("job").eff_profit.agg(lambda p: p.max() - p.min()).max()
-        roots = (roots.sort_values("source", key=lambda s: s.eq("rerun")).drop_duplicates("job", keep="last")
+        roots = (roots.sort_values("source", key=lambda s: s.map(SOURCE_PRIORITY), kind="stable")
+                 .drop_duplicates("job", keep="last")
                  .assign(method="efficient", termination="complete", wall=lambda d: d.eff_wall,
                          profit=lambda d: d.eff_profit, abs_gap=np.nan, ub=np.nan, valid=True,
                          oracle_calls=1.0, lp_time=np.nan, tsp_time=np.nan, cpu=np.nan))
         self.runs = pd.concat([runs, roots], ignore_index=True)
 
-        valid = (self.runs[self.runs.valid].sort_values("source", key=lambda s: s.eq("rerun"))
+        valid = (self.runs[self.runs.valid].sort_values("source", key=lambda s: s.map(SOURCE_PRIORITY),
+                                                        kind="stable")
                  .drop_duplicates(["job", "method"], keep="last"))
         grid = self.days[["job", "T", "farmers"]].merge(pd.DataFrame({"method": METHODS}), how="cross")
         st = grid.merge(valid, on=["job", "T", "farmers", "method"], how="left")
@@ -152,7 +170,7 @@ class Scaling:
                                 ["solved", "time limit"], "missing")
         # minimum-cost has no run of its own: when every B&B run of a day reached 8 h before finishing
         # the root, the minimum-cost matching hit the time limit too
-        bnb = self.runs[self.runs.method.isin(BNB)].assign(done=lambda d: d.eff_wall <= LIMIT,
+        bnb = self.runs[self.runs.method.isin(ROOTS)].assign(done=lambda d: d.eff_wall <= LIMIT,
                                                            hit=lambda d: d.wall >= LIMIT)
         g = bnb.groupby("job").agg(done=("done", "any"), hit=("hit", "any"))
         root_8h = g[g.hit & ~g.done].index
@@ -272,15 +290,25 @@ class Scaling:
         return solved, agree, by_cpu
 
     def branching(self) -> pd.DataFrame:
-        """Random vs largest-violation branching, per T."""
-        bnb = self.status[self.status.method.isin(BNB)]
-        wall = bnb[bnb.state == "solved"].pivot(index="job", columns="method", values="wall")
-        both = wall.dropna().join(self.days.set_index("job")["T"])
-        r = (both.paper_bnb_random / both.paper_bnb).groupby(both["T"])
-        solved = (bnb[bnb.state == "solved"].groupby(["T", "method"]).size().unstack(fill_value=0)
-                  .rename(columns={"paper_bnb": "solved, largest violation", "paper_bnb_random": "solved, random"}))
-        return pd.concat([solved, r.median().rename("runtime ratio, median"), r.min().rename("min"),
-                          r.max().rename("max")], axis=1)
+        """The three B&B variants per T: days solved within 8 h, and on the days a variant and largest-violation
+        branching (paper_bnb) both solve, the median runtime ratio (variant / paper_bnb) and the median ratio of
+        oracle calls."""
+        bnb = self.status[self.status.method.isin(ROOTS)]
+        ok = bnb[bnb.state == "solved"]
+        solved = ok.groupby(["T", "method"]).size().unstack(fill_value=0).reindex(columns=ROOTS, fill_value=0)
+        solved.columns = [f"solved, {LABELS[m].split(', ')[-1] if ', ' in LABELS[m] else 'largest violation'}"
+                          for m in ROOTS]
+        wall = ok.pivot(index="job", columns="method", values="wall")
+        calls = ok.pivot(index="job", columns="method", values="oracle_calls")
+        T = self.days.set_index("job")["T"]
+        out = [solved]
+        for m, name in [("paper_bnb_random", "random"), (V2, "raw-LP violation")]:
+            both = wall[["paper_bnb", m]].dropna().index
+            r = (wall.loc[both, m] / wall.loc[both, "paper_bnb"]).groupby(T[both])
+            c = (calls.loc[both, m] / calls.loc[both, "paper_bnb"]).groupby(T[both])
+            out += [r.median().rename(f"{name} / largest: runtime, median"),
+                    c.median().rename(f"{name} / largest: oracle calls, median")]
+        return pd.concat(out, axis=1)
 
     def runtime_drivers(self) -> tuple[pd.DataFrame, pd.DataFrame]:
         """Fits of log wall time on log T and log |F|; where the time goes."""
